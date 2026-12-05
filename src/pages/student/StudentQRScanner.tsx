@@ -44,6 +44,7 @@ export const StudentQRScanner: React.FC = () => {
   
   const [simulatedTokenInput, setSimulatedTokenInput] = useState<string>('');
   const scannerRef = useRef<any>(null);
+  const isProcessingRef = useRef<boolean>(false);
 
   // Synthesize crisp harmonic audio confirmation on successful attendance stamp
   const playSuccessChime = () => {
@@ -158,45 +159,52 @@ export const StudentQRScanner: React.FC = () => {
   };
 
   const handleScanSuccess = async (token: string) => {
-    if (!currentUser) return;
+    if (!currentUser || isProcessingRef.current) return;
+    isProcessingRef.current = true;
 
-    // Check GPS coords
-    let coords = studentCoords;
-    if (!coords) {
-      coords = await acquireGPSLocation();
-    }
-
-    // Trigger server-side validation with geofence
-    const result = await verifyAndRecordAttendance(
-      token,
-      currentUser.uid,
-      currentUser.fullName,
-      currentUser.studentId || 'STUDENT',
-      coords || undefined
-    );
-
-    setScanResult(result);
-
-    if (result.success) {
-      // Audio Chime Feedback
-      playSuccessChime();
-
-      // Mobile Haptic Feedback
-      if (typeof navigator !== 'undefined' && navigator.vibrate) {
-        try {
-          navigator.vibrate([40, 70, 90]);
-        } catch (_) {}
+    try {
+      // Check GPS coords
+      let coords = studentCoords;
+      if (!coords) {
+        coords = await acquireGPSLocation();
       }
 
-      // Multi-hue academic celebratory confetti
-      confetti({
-        particleCount: 75,
-        spread: 70,
-        origin: { y: 0.75 },
-        colors: ['#0D9488', '#0F766E', '#2DD4BF', '#F59E0B']
-      });
+      // Trigger server-side validation with geofence
+      const result = await verifyAndRecordAttendance(
+        token,
+        currentUser.uid,
+        currentUser.fullName,
+        currentUser.studentId || currentUser.rollNo || 'STUDENT',
+        coords || undefined
+      );
 
-      stopScanner();
+      setScanResult(result);
+
+      if (result.success) {
+        // Audio Chime Feedback
+        playSuccessChime();
+
+        // Mobile Haptic Feedback
+        if (typeof navigator !== 'undefined' && navigator.vibrate) {
+          try {
+            navigator.vibrate([40, 70, 90]);
+          } catch (_) {}
+        }
+
+        // Multi-hue academic celebratory confetti
+        confetti({
+          particleCount: 75,
+          spread: 70,
+          origin: { y: 0.75 },
+          colors: ['#0D9488', '#0F766E', '#2DD4BF', '#F59E0B']
+        });
+
+        stopScanner();
+      }
+    } finally {
+      setTimeout(() => {
+        isProcessingRef.current = false;
+      }, 800);
     }
   };
 

@@ -524,77 +524,6 @@ export const TeacherDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* Urgent Pending Student Device Change Requests Banner */}
-      {pendingDeviceRequests.length > 0 && (
-        <div className="p-4 sm:p-5 rounded-xl bg-amber-50 border-2 border-amber-300 shadow-subtle space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-amber-200 pb-2.5">
-            <div className="flex items-center gap-2 text-amber-900">
-              <Smartphone className="h-4 w-4 text-amber-700 shrink-0" />
-              <h3 className="text-xs font-bold uppercase font-mono tracking-wider">
-                Student Device Change Requests ({pendingDeviceRequests.length} Pending Approval)
-              </h3>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowDeviceModal(true)}
-              className="text-xs font-semibold text-amber-900 hover:underline self-start sm:self-auto"
-            >
-              View Full History &rarr;
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3">
-            {pendingDeviceRequests.slice(0, 3).map(req => (
-              <div 
-                key={req.id}
-                className="p-3.5 rounded-lg bg-surface border border-amber-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold text-xs text-navy-900">{req.studentName}</span>
-                    <span className="text-[11px] font-mono text-navy-500">Roll: {req.studentRollNo}</span>
-                    <span className="px-1.5 py-0.5 rounded bg-warm-100 text-navy-700 text-[10px] font-mono border border-warm-200">
-                      {req.divisionName || 'Div A'}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-navy-600">
-                    <span className="text-navy-400">Old:</span> {req.oldDeviceName || 'Previous Phone'}{' '}
-                    &rarr; <strong className="text-navy-800">New:</strong> {req.newDeviceName}
-                  </p>
-                  <p className="text-[11px] text-amber-800 italic bg-amber-50/60 p-1.5 rounded border border-amber-100 inline-block">
-                    Reason: "{req.reason}"
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    disabled={approvingReqIds.has(req.id)}
-                    onClick={() => handleApproveDevice(req.id, req.studentName)}
-                    className="px-3 py-1.5 min-h-[38px] rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-semibold shadow-subtle transition-all active:scale-95 inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    <CheckCircle className={`h-3.5 w-3.5 ${approvingReqIds.has(req.id) ? 'animate-spin' : ''}`} />
-                    <span>{approvingReqIds.has(req.id) ? 'Approving...' : 'Approve'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={approvingReqIds.has(req.id)}
-                    onClick={() => {
-                      setRejectingReqId(req.id);
-                      setRejectReasonInput('Proxy attendance suspected / Invalid phone change');
-                    }}
-                    className="px-3 py-1.5 min-h-[38px] rounded-lg border border-red-300 text-red-700 hover:bg-red-50 text-xs font-semibold transition-colors disabled:opacity-50"
-                  >
-                    Reject
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* 2. Live Attendance Sessions & Quick Launch Hub */}
       <div className="rounded-xl border border-warm-300 bg-surface p-5 shadow-subtle space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-warm-200">
@@ -917,15 +846,6 @@ export const TeacherDashboard: React.FC = () => {
                 </div>
               )}
 
-              {/* Pending Enrollment Requests */}
-              <div className="pt-2 border-t border-warm-200 flex items-center justify-between text-xs">
-                <span className="text-navy-600">
-                  Pending Course Enrollment Requests: <strong className="font-mono">{pendingRequests.length}</strong>
-                </span>
-                <Link to="/teacher/requests" className="text-primary font-semibold hover:underline">
-                  Review Requests &rarr;
-                </Link>
-              </div>
             </div>
           )}
         </div>

@@ -587,6 +587,18 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setOrganizationUsers(prev => JSON.stringify(prev) === e.newValue ? prev : parsed);
         } catch {}
       }
+      if (e.key === 'smartattend_requests' && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          setRequests(prev => JSON.stringify(prev) === e.newValue ? prev : parsed);
+        } catch {}
+      }
+      if (e.key === 'smartattend_enrollments' && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          setEnrollments(prev => JSON.stringify(prev) === e.newValue ? prev : parsed);
+        } catch {}
+      }
     };
     window.addEventListener('storage', handleStorageChange);
     return () => window.removeEventListener('storage', handleStorageChange);
@@ -672,12 +684,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       requestedAt: new Date().toISOString()
     };
 
-    if (isLiveFirebaseConfigured) {
-      await setDoc(doc(db, 'enrollmentRequests', reqId), newReq);
-    } else {
-      setRequests(prev => [newReq, ...prev]);
+    try {
+      if (isLiveFirebaseConfigured) {
+        await setDoc(doc(db, 'enrollmentRequests', reqId), newReq);
+      }
+    } catch (err) {
+      console.warn('Firestore requestEnrollment notice:', err);
     }
 
+    setRequests(prev => [newReq, ...prev.filter(r => r.id !== reqId)]);
     return { success: true, message: 'Enrollment request submitted successfully to instructor.' };
   };
 
@@ -685,7 +700,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const req = requests.find(r => r.id === requestId);
     if (!req) return;
 
-    const exists = enrollments.some(e => e.courseId === req.courseId && e.studentUid === req.studentId);
+    const exists = enrollments.some(e => e.courseId === req.courseId && e.studentUid === req.studentId && e.status === 'active');
     const enrId = `enr_${Date.now()}`;
 
     if (!exists) {
@@ -700,45 +715,61 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         status: 'active'
       };
 
-      if (isLiveFirebaseConfigured) {
-        await setDoc(doc(db, 'enrollments', enrId), newEnrollment);
-        const course = courses.find(c => c.id === req.courseId);
-        if (course) {
-          await updateDoc(doc(db, 'courses', req.courseId), {
-            enrolledCount: (course.enrolledCount || 0) + 1
-          });
+      try {
+        if (isLiveFirebaseConfigured) {
+          await setDoc(doc(db, 'enrollments', enrId), newEnrollment);
+          const course = courses.find(c => c.id === req.courseId);
+          if (course) {
+            await updateDoc(doc(db, 'courses', req.courseId), {
+              enrolledCount: (course.enrolledCount || 0) + 1
+            });
+          }
         }
-      } else {
-        setEnrollments(prev => [...prev, newEnrollment]);
-        setCourses(prev => prev.map(c => c.id === req.courseId ? { ...c, enrolledCount: (c.enrolledCount || 0) + 1 } : c));
+      } catch (err) {
+        console.warn('Firestore approveRequest enrollment notice:', err);
       }
+
+      setEnrollments(prev => [...prev, newEnrollment]);
+      setCourses(prev => prev.map(c => c.id === req.courseId ? { ...c, enrolledCount: (c.enrolledCount || 0) + 1 } : c));
     }
 
-    if (isLiveFirebaseConfigured) {
-      await updateDoc(doc(db, 'enrollmentRequests', requestId), {
-        status: 'approved',
-        reviewedAt: new Date().toISOString()
-      });
-    } else {
-      setRequests(prev => prev.map(r => r.id === requestId ? { ...r, status: 'approved', reviewedAt: new Date().toISOString() } : r));
+    const reviewedAt = new Date().toISOString();
+    try {
+      if (isLiveFirebaseConfigured) {
+        await updateDoc(doc(db, 'enrollmentRequests', requestId), {
+          status: 'approved',
+          reviewedAt
+        });
+      }
+    } catch (err) {
+      console.warn('Firestore approveRequest status notice:', err);
     }
+
+    setRequests(prev => prev.map(r => r.id === requestId ? { ...r, status: 'approved', reviewedAt } : r));
   };
 
   const rejectRequest = async (requestId: string, reason?: string) => {
-    if (isLiveFirebaseConfigured) {
-      await updateDoc(doc(db, 'enrollmentRequests', requestId), {
-        status: 'rejected',
-        reviewedAt: new Date().toISOString(),
-        decisionReason: reason || 'Application criteria not met'
-      });
-    } else {
-      setRequests(prev => prev.map(r => r.id === requestId ? { 
-        ...r, 
-        status: 'rejected', 
-        reviewedAt: new Date().toISOString(),
-        decisionReason: reason || 'Application criteria not met'
-      } : r));
+    const reviewedAt = new Date().toISOString();
+    const decisionReason = reason || 'Application criteria not met';
+
+    try {
+      if (isLiveFirebaseConfigured) {
+        await updateDoc(doc(db, 'enrollmentRequests', requestId), {
+          status: 'rejected',
+          reviewedAt,
+          decisionReason
+        });
+      }
+    } catch (err) {
+      console.warn('Firestore rejectRequest notice:', err);
     }
+
+    setRequests(prev => prev.map(r => r.id === requestId ? { 
+      ...r, 
+      status: 'rejected', 
+      reviewedAt,
+      decisionReason
+    } : r));
   };
 
   const manuallyEnrollStudent = async (
@@ -1059,23 +1090,25 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ...(geofence ? { geofence } : {})
     };
 
+    const cleanSession = stripUndefined(newSession);
+
     // Always update in-memory state and localStorage immediately
-    setSessions(prev => [newSession, ...prev]);
+    setSessions(prev => [cleanSession, ...prev]);
     try {
       const saved = localStorage.getItem('smartattend_sessions');
       const list = saved ? JSON.parse(saved) : [];
-      localStorage.setItem('smartattend_sessions', JSON.stringify([newSession, ...list.filter((s: any) => s.id !== sessId)]));
+      localStorage.setItem('smartattend_sessions', JSON.stringify([cleanSession, ...list.filter((s: any) => s.id !== sessId)]));
     } catch {}
 
     if (isLiveFirebaseConfigured) {
       try {
-        await setDoc(doc(db, 'attendanceSessions', sessId), newSession);
+        await setDoc(doc(db, 'attendanceSessions', sessId), cleanSession);
       } catch (err) {
         console.warn('Firestore setDoc notice for attendanceSessions (fallback to local state):', err);
       }
     }
 
-    return newSession;
+    return cleanSession;
   };
 
   // Faculty Cancellation of a Scheduled Lecture with Reason (Students not marked absent)

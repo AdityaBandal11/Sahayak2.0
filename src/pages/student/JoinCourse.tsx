@@ -9,6 +9,7 @@ export const JoinCourse: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const [feedback, setFeedback] = useState<{ success: boolean; message: string } | null>(null);
+  const [submittingCourseId, setSubmittingCourseId] = useState<string | null>(null);
 
   const myEnrollments = enrollments.filter(e => e.studentUid === currentUser?.uid);
   const myRequests = requests.filter(r => r.studentId === currentUser?.uid);
@@ -20,15 +21,22 @@ export const JoinCourse: React.FC = () => {
   );
 
   const handleRequest = async (courseId: string) => {
-    if (!currentUser) return;
-    const res = await requestEnrollment(
-      currentUser.uid,
-      currentUser.fullName,
-      currentUser.studentId || 'STUDENT',
-      currentUser.email,
-      courseId
-    );
-    setFeedback(res);
+    if (!currentUser || submittingCourseId) return;
+    setSubmittingCourseId(courseId);
+    try {
+      const res = await requestEnrollment(
+        currentUser.uid,
+        currentUser.fullName,
+        currentUser.studentId || currentUser.rollNo || 'STUDENT',
+        currentUser.email,
+        courseId
+      );
+      setFeedback(res);
+    } catch (err: any) {
+      setFeedback({ success: false, message: err?.message || 'Failed to submit enrollment request.' });
+    } finally {
+      setSubmittingCourseId(null);
+    }
   };
 
   return (
