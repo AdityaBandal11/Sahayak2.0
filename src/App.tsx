@@ -2,11 +2,11 @@ import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { DataProvider } from './context/DataContext';
-import { ThemeProvider } from './context/ThemeContext';
 import { Layout } from './components/Layout';
 import { Login } from './pages/Login';
 import { TeacherDashboard } from './pages/TeacherDashboard';
 import { StudentDashboard } from './pages/StudentDashboard';
+import { StudentCourses } from './pages/student/StudentCourses';
 import { LiveAttendanceScreen } from './pages/teacher/LiveAttendanceScreen';
 import { StudentQRScanner } from './pages/student/StudentQRScanner';
 import { TeacherCourses } from './pages/teacher/TeacherCourses';
@@ -17,9 +17,9 @@ import { AttendanceHistory } from './pages/teacher/AttendanceHistory';
 import { AttendanceReports } from './pages/teacher/AttendanceReports';
 import { JoinCourse } from './pages/student/JoinCourse';
 import { Profile } from './pages/Profile';
-import { TimetableSchedule } from './pages/TimetableSchedule';
+import { UserRole } from './types';
 
-const ProtectedRoute: React.FC<{ children: React.ReactNode; allowedRole?: 'teacher' | 'student' }> = ({ 
+const ProtectedRoute: React.FC<{ children: React.ReactNode; allowedRole?: UserRole }> = ({ 
   children, 
   allowedRole 
 }) => {
@@ -29,34 +29,39 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode; allowedRole?: 'teach
     return <Navigate to="/login" replace />;
   }
 
-  if (allowedRole && currentUser.role !== allowedRole) {
-    return <Navigate to={currentUser.role === 'teacher' ? '/teacher' : '/student'} replace />;
+  if (allowedRole) {
+    if (allowedRole === 'teacher' && currentUser.role === 'student') {
+      return <Navigate to="/student" replace />;
+    }
+    if (allowedRole === 'student' && currentUser.role !== 'student') {
+      return <Navigate to="/teacher" replace />;
+    }
   }
 
   return <>{children}</>;
 };
 
-const RootRedirect: React.FC = () => {
+const DefaultRedirect: React.FC = () => {
   const { currentUser } = useAuth();
   if (!currentUser) return <Navigate to="/login" replace />;
-  return <Navigate to={currentUser.role === 'student' ? '/student' : '/teacher'} replace />;
+  if (currentUser.role === 'student') return <Navigate to="/student" replace />;
+  return <Navigate to="/teacher" replace />;
 };
 
 export const App: React.FC = () => {
   return (
-    <ThemeProvider>
-      <AuthProvider>
-        <DataProvider>
-          <BrowserRouter>
-            <Routes>
-              <Route path="/login" element={<Login />} />
+    <AuthProvider>
+      <DataProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/login" element={<Login />} />
 
-              {/* Main Application Shell */}
-              <Route element={<Layout />}>
-              {/* Default Dynamic Redirect based on role */}
-              <Route path="/" element={<RootRedirect />} />
+            {/* Main Application Shell */}
+            <Route element={<Layout />}>
+              {/* Default Dynamic Redirect */}
+              <Route path="/" element={<DefaultRedirect />} />
 
-              {/* Teacher Routes */}
+              {/* Teacher Attendance Routes */}
               <Route path="/teacher" element={
                 <ProtectedRoute allowedRole="teacher">
                   <TeacherDashboard />
@@ -65,11 +70,6 @@ export const App: React.FC = () => {
               <Route path="/teacher/courses" element={
                 <ProtectedRoute allowedRole="teacher">
                   <TeacherCourses />
-                </ProtectedRoute>
-              } />
-              <Route path="/teacher/timetable" element={
-                <ProtectedRoute allowedRole="teacher">
-                  <TimetableSchedule />
                 </ProtectedRoute>
               } />
               <Route path="/teacher/students" element={
@@ -103,20 +103,15 @@ export const App: React.FC = () => {
                 </ProtectedRoute>
               } />
 
-              {/* Student Routes */}
+              {/* Student Attendance Routes */}
               <Route path="/student" element={
                 <ProtectedRoute allowedRole="student">
                   <StudentDashboard />
                 </ProtectedRoute>
               } />
-              <Route path="/student/timetable" element={
-                <ProtectedRoute allowedRole="student">
-                  <TimetableSchedule />
-                </ProtectedRoute>
-              } />
               <Route path="/student/courses" element={
                 <ProtectedRoute allowedRole="student">
-                  <StudentDashboard />
+                  <StudentCourses />
                 </ProtectedRoute>
               } />
               <Route path="/student/scan" element={
@@ -141,13 +136,15 @@ export const App: React.FC = () => {
                   <Profile />
                 </ProtectedRoute>
               } />
+
+              {/* Catch-all redirect */}
+              <Route path="*" element={<DefaultRedirect />} />
             </Route>
           </Routes>
         </BrowserRouter>
       </DataProvider>
     </AuthProvider>
-  </ThemeProvider>
-);
+  );
 };
 
 export default App;

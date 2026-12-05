@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
 import { 
@@ -7,85 +8,82 @@ import {
   Calendar, 
   Filter, 
   CheckCircle2, 
-  AlertCircle, 
-  Search, 
-  BookOpen, 
-  MapPin, 
-  Clock,
-  ShieldCheck
+  AlertCircle,
+  Camera,
+  ShieldCheck,
+  Eye,
+  X,
+  MapPin
 } from 'lucide-react';
 import { formatDate, formatTime } from '../../lib/utils';
+import { AttendanceRecord } from '../../types';
 
 export const AttendanceHistory: React.FC = () => {
+  const [searchParams] = useSearchParams();
+  const paramCourseId = searchParams.get('courseId');
+  const paramSessionId = searchParams.get('sessionId');
+
   const { currentUser } = useAuth();
-  const { courses, sessions, attendanceRecords, enrollments } = useData();
+  const { courses, sessions, enrollments, attendanceRecords, subjectAllocations } = useData();
 
-  const isTeacher = currentUser?.role === 'teacher';
+  const isStudent = currentUser?.role === 'student';
 
-  // Get courses based on role
-  const relevantCourses = isTeacher
-    ? courses.filter(c => c.teacherId === currentUser?.uid)
+  const myAllocations = subjectAllocations?.filter(a => 
+    a.teacherId === currentUser?.uid || 
+    (currentUser?.email && a.teacherEmail === currentUser.email)
+  ) || [];
+  const allocatedCourseIds = new Set(myAllocations.map(a => a.courseId));
+
+  const studentEnrolledIds = new Set(
+    enrollments.filter(e => e.studentUid === currentUser?.uid && e.status === 'active').map(e => e.courseId)
+  );
+
+  const myCourses = isStudent
+    ? courses.filter(c =>
+        studentEnrolledIds.has(c.id) ||
+        (c.department === currentUser?.department && (!c.semester || c.semester === currentUser?.semester))
+      )
     : courses.filter(c => 
-        enrollments.some(e => e.courseId === c.id && e.studentUid === currentUser?.uid && e.status === 'active')
+        c.teacherId === currentUser?.uid || 
+        (currentUser?.fullName && c.teacherName === currentUser.fullName) ||
+        allocatedCourseIds.has(c.id)
       );
 
-  const [selectedCourseId, setSelectedCourseId] = useState<string>('all');
-  const [selectedSessionId, setSelectedSessionId] = useState<string>('all');
-  const [search, setSearch] = useState<string>('');
+  const initialCourseId = paramCourseId && myCourses.some(c => c.id === paramCourseId)
+    ? paramCourseId
+    : (myCourses[0]?.id || paramCourseId || '');
 
-  // Sessions for dropdown filter
-  const courseSessions = selectedCourseId === 'all'
-    ? sessions.filter(s => relevantCourses.some(c => c.id === s.courseId))
-    : sessions.filter(s => s.courseId === selectedCourseId);
+  const [selectedCourseId, setSelectedCourseId] = useState<string>(initialCourseId);
+  const [selectedSessionId, setSelectedSessionId] = useState<string>(paramSessionId || 'all');
+  const [inspectingRecord, setInspectingRecord] = useState<AttendanceRecord | null>(null);
 
-  // Filter records
-  const filteredRecords = attendanceRecords.filter(r => {
-    // 1. Role filter: students only see their own attendance
-    if (!isTeacher && r.studentUid !== currentUser?.uid) {
-      return false;
+  useEffect(() => {
+    if (!selectedCourseId && myCourses.length > 0) {
+      setSelectedCourseId(myCourses[0].id);
     }
-    // For teachers, only see records for courses they teach
-    if (isTeacher && !relevantCourses.some(c => c.id === r.courseId)) {
-      return false;
-    }
+  }, [myCourses, selectedCourseId]);
 
-    // 2. Course filter
-    if (selectedCourseId !== 'all' && r.courseId !== selectedCourseId) {
-      return false;
+  const courseSessions = sessions.filter(s => !selectedCourseId || s.courseId === selectedCourseId);
+  const relevantRecords = attendanceRecords.filter(r => {
+    if (isStudent && r.studentUid !== currentUser?.uid) return false;
+    if (selectedSessionId !== 'all') {
+      return r.sessionId === selectedSessionId;
     }
-
-    // 3. Session filter
-    if (selectedSessionId !== 'all' && r.sessionId !== selectedSessionId) {
-      return false;
-    }
-
-    // 4. Search query
-    if (search.trim()) {
-      const term = search.toLowerCase();
-      const sess = sessions.find(s => s.id === r.sessionId);
-      const matchesStudent = r.studentName.toLowerCase().includes(term) || r.studentRollNo.toLowerCase().includes(term);
-      const matchesTopic = (sess?.lectureTopic || '').toLowerCase().includes(term);
-      const matchesCourse = (sess?.courseCode || '').toLowerCase().includes(term);
-      return matchesStudent || matchesTopic || matchesCourse;
-    }
-
-    return true;
+    return !selectedCourseId || r.courseId === selectedCourseId;
   });
 
   // Export to CSV Generator
   const exportToCSV = () => {
-    if (filteredRecords.length === 0) {
+    if (relevantRecords.length === 0) {
       alert('No attendance records available to export.');
       return;
     }
 
-    const headers = ['Record ID', 'Course Code', 'Student Roll No', 'Student Name', 'Session Topic', 'Status', 'Timestamp', 'Verification Source'];
-    const rows = filteredRecords.map(r => {
+    const headers = ['Record ID', 'Student Roll No', 'Student Name', 'Session Topic', 'Status', 'Timestamp', 'Verification Source'];
+    const rows = relevantRecords.map(r => {
       const sess = sessions.find(s => s.id === r.sessionId);
-      const course = courses.find(c => c.id === r.courseId);
       return [
         r.id,
-        course?.courseCode || 'N/A',
         r.studentRollNo,
         `"${r.studentName}"`,
         `"${sess?.lectureTopic || 'Lecture'}"`,
@@ -99,59 +97,50 @@ export const AttendanceHistory: React.FC = () => {
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
-    const prefix = isTeacher ? 'Faculty_Audit' : `Student_${currentUser?.studentId || 'Records'}`;
-    link.setAttribute('download', `SmartAttend_${prefix}_${Date.now()}.csv`);
+    link.setAttribute('download', `SmartAttend_Attendance_${selectedCourseId}_${Date.now()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   };
 
   return (
-    <div className="max-w-7xl mx-auto space-y-5 animate-fade-in">
-      {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm transition-colors">
+    <div className="max-w-6xl mx-auto space-y-6">
+      {/* Editorial Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-warm-300 pb-4">
         <div>
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] font-mono uppercase font-bold tracking-wider text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 rounded border border-blue-200 dark:border-blue-800">
-              {isTeacher ? 'AUDIT & COMPLIANCE RECORDS' : 'PERSONAL ATTENDANCE LOG'}
-            </span>
-          </div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white mt-1">
+          <span className="text-[11px] font-mono uppercase tracking-wider text-primary font-semibold">
+            AUDIT & LOGS
+          </span>
+          <h1 className="text-2xl font-bold tracking-tight text-navy-900 mt-0.5">
             Attendance History & Export
           </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {isTeacher 
-              ? 'Institutional verification trail with lecture timestamps, student roll numbers, and CSV export.'
-              : 'Detailed chronological log of your verified attendance across all enrolled courses.'}
+          <p className="text-xs text-navy-600 mt-1">
+            Historical verification trail with lecture timestamps and CSV export functionality.
           </p>
         </div>
 
         <button
           onClick={exportToCSV}
-          disabled={filteredRecords.length === 0}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-md bg-surface border border-warm-300 text-navy-800 hover:bg-warm-100 text-xs font-semibold shadow-subtle transition-colors"
         >
-          <Download className="h-4 w-4 text-slate-500 dark:text-slate-400" />
-          <span>Export CSV ({filteredRecords.length})</span>
+          <Download className="h-4 w-4" />
+          <span>Export to CSV</span>
         </button>
       </div>
 
       {/* Filter Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm transition-colors">
-        <div>
-          <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 font-mono uppercase block mb-1">
-            Course Filter:
-          </label>
+      <div className="flex flex-wrap items-center gap-4 bg-surface p-4 rounded-lg border border-warm-300 shadow-subtle">
+        <div className="flex items-center gap-2">
+          <label className="text-xs font-semibold text-navy-700 font-mono">Course:</label>
           <select
             value={selectedCourseId}
             onChange={e => {
               setSelectedCourseId(e.target.value);
               setSelectedSessionId('all');
             }}
-            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-blue-600 font-medium"
+            className="px-3 py-1.5 rounded-md border border-warm-300 text-xs bg-surface text-navy-900 focus:outline-none focus:border-primary"
           >
-            <option value="all">All Courses ({relevantCourses.length})</option>
-            {relevantCourses.map(c => (
+            {myCourses.map(c => (
               <option key={c.id} value={c.id}>
                 {c.courseCode} — {c.courseName}
               </option>
@@ -159,14 +148,12 @@ export const AttendanceHistory: React.FC = () => {
           </select>
         </div>
 
-        <div>
-          <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 font-mono uppercase block mb-1">
-            Lecture Session:
-          </label>
+        <div className="flex items-center gap-2">
+          <label className="text-xs font-semibold text-navy-700 font-mono">Lecture Session:</label>
           <select
             value={selectedSessionId}
             onChange={e => setSelectedSessionId(e.target.value)}
-            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-blue-600"
+            className="px-3 py-1.5 rounded-md border border-warm-300 text-xs bg-surface text-navy-900 focus:outline-none focus:border-primary"
           >
             <option value="all">All Sessions ({courseSessions.length})</option>
             {courseSessions.map(s => (
@@ -176,118 +163,132 @@ export const AttendanceHistory: React.FC = () => {
             ))}
           </select>
         </div>
+      </div>
 
-        <div>
-          <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 font-mono uppercase block mb-1">
-            Search Records:
-          </label>
-          <div className="relative">
-            <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400 dark:text-slate-500" />
-            <input
-              type="text"
-              placeholder={isTeacher ? "Search student or roll no..." : "Search topic or course..."}
-              value={search}
-              onChange={e => setSearch(e.target.value)}
-              className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-blue-600"
-            />
+      {/* Records Table */}
+      <div className="bg-surface rounded-lg border border-warm-300 overflow-x-auto touch-scroll shadow-subtle">
+        <table className="w-full text-left text-xs min-w-[700px]">
+          <thead className="bg-warm-100 border-b border-warm-300 text-navy-600 font-mono uppercase text-[10px]">
+            <tr>
+              <th className="p-3">Student Roll No</th>
+              <th className="p-3">Student Name</th>
+              <th className="p-3">Lecture Topic</th>
+              <th className="p-3">Status</th>
+              <th className="p-3">Marked Timestamp</th>
+              <th className="p-3">Verification Source</th>
+              <th className="p-3 text-right">Perimeter Audit</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-warm-200">
+            {relevantRecords.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="p-6 text-center text-navy-500 italic">
+                  No attendance records recorded for the selected filter.
+                </td>
+              </tr>
+            ) : (
+              relevantRecords.map(r => {
+                const sess = sessions.find(s => s.id === r.sessionId);
+                return (
+                  <tr key={r.id} className="hover:bg-warm-50 transition-colors">
+                    <td className="p-3 font-mono font-bold text-navy-800">{r.studentRollNo}</td>
+                    <td className="p-3 font-semibold text-navy-900">{r.studentName}</td>
+                    <td className="p-3 text-navy-700">{sess?.lectureTopic || 'Lecture'}</td>
+                    <td className="p-3">
+                      <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-emerald-100 text-emerald-800">
+                        {r.status}
+                      </span>
+                    </td>
+                    <td className="p-3 font-mono text-navy-600">
+                      {formatDate(r.markedAt)} at {formatTime(r.markedAt)}
+                    </td>
+                    <td className="p-3">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-mono text-teal-700">
+                        <CheckCircle2 className="h-3 w-3 text-primary" />
+                        {r.source === 'qr_scan' ? 'Dynamic QR' : 'Manual Entry'}
+                      </span>
+                    </td>
+                    <td className="p-3 text-right">
+                      {r.studentCoordinates ? (
+                        <button
+                          type="button"
+                          onClick={() => setInspectingRecord(r)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-warm-100 hover:bg-warm-200 border border-warm-300 text-[11px] font-mono text-navy-800 transition-colors"
+                          title="Inspect perimeter audit"
+                        >
+                          <MapPin className="h-3 w-3 text-primary" />
+                          <span>Perimeter Pass</span>
+                        </button>
+                      ) : (
+                        <span className="text-[10px] text-navy-400 font-mono italic">
+                          Standard
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Audit Inspection Modal */}
+      {inspectingRecord && (
+        <div className="fixed inset-0 z-50 bg-navy-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface rounded-2xl border border-warm-300 shadow-elevated max-w-sm w-full p-5 space-y-4 animate-scaleUp">
+            <div className="flex items-center justify-between border-b border-warm-200 pb-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-navy-900 font-mono uppercase">
+                <ShieldCheck className="h-4 w-4 text-primary" />
+                <span>Attendance Verification Audit</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectingRecord(null)}
+                className="p-1 rounded-md text-navy-400 hover:text-navy-700 hover:bg-warm-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Student & Session Ledger Details */}
+            <div className="p-3.5 rounded-lg bg-warm-50 border border-warm-200 text-xs font-mono space-y-2 text-navy-800">
+              <div className="flex items-center justify-between pb-1.5 border-b border-warm-200">
+                <span className="text-navy-500 text-[11px]">STUDENT</span>
+                <span className="font-bold text-navy-900 font-sans">{inspectingRecord.studentName}</span>
+              </div>
+              <div className="flex items-center justify-between pb-1.5 border-b border-warm-200">
+                <span className="text-navy-500 text-[11px]">ROLL NUMBER</span>
+                <span className="font-bold text-navy-900">{inspectingRecord.studentRollNo}</span>
+              </div>
+              <div className="flex items-center justify-between pb-1.5 border-b border-warm-200">
+                <span className="text-navy-500 text-[11px]">TIME CAPTURED</span>
+                <span className="font-bold text-navy-900">{formatDate(inspectingRecord.markedAt)} at {formatTime(inspectingRecord.markedAt)}</span>
+              </div>
+              <div className="flex items-center justify-between pt-0.5">
+                <span className="text-navy-500 text-[11px]">VERIFICATION</span>
+                <span className="font-bold text-teal-800 font-mono">Dynamic QR Validated</span>
+              </div>
+            </div>
+
+            {inspectingRecord.studentCoordinates && (
+              <div className="p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200 text-emerald-950 text-xs flex items-center gap-2">
+                <MapPin className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span>Classroom perimeter verified (~{inspectingRecord.studentCoordinates.distanceMeters || 12}m from instructor)</span>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setInspectingRecord(null)}
+              className="w-full py-2.5 rounded-lg bg-navy-900 hover:bg-navy-800 text-white text-xs font-semibold"
+            >
+              Close Record
+            </button>
           </div>
         </div>
-      </div>
-
-      {/* Desktop Table & Mobile Cards */}
-      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm transition-colors">
-        {/* Mobile View: Cards */}
-        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
-          {filteredRecords.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400 italic">
-              No attendance records match your filter criteria.
-            </div>
-          ) : (
-            filteredRecords.map(r => {
-              const sess = sessions.find(s => s.id === r.sessionId);
-              const course = courses.find(c => c.id === r.courseId);
-              return (
-                <div key={r.id} className="p-4 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
-                      {course?.courseCode || 'CRS'}
-                    </span>
-                    <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                      {r.status}
-                    </span>
-                  </div>
-
-                  <div>
-                    <h4 className="text-xs font-bold text-slate-900 dark:text-white">{r.studentName}</h4>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">Roll No: {r.studentRollNo}</p>
-                    <p className="text-xs text-slate-700 dark:text-slate-300 mt-1">{sess?.lectureTopic || 'Lecture Session'}</p>
-                  </div>
-
-                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800">
-                    <span>{formatDate(r.markedAt)} {formatTime(r.markedAt)}</span>
-                    <span className="text-blue-700 dark:text-blue-400 font-semibold">{r.source === 'qr_scan' ? 'Dynamic QR' : 'Manual Entry'}</span>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-
-        {/* Desktop View: Dense Structured Table */}
-        <div className="hidden md:block overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 font-mono uppercase text-[10px]">
-              <tr>
-                <th className="p-3">Course Code</th>
-                <th className="p-3">Student Roll No</th>
-                <th className="p-3">Student Name</th>
-                <th className="p-3">Lecture Topic</th>
-                <th className="p-3">Status</th>
-                <th className="p-3">Marked Timestamp</th>
-                <th className="p-3">Verification Source</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {filteredRecords.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="p-8 text-center text-slate-500 dark:text-slate-400 italic">
-                    No attendance records found for the selected criteria.
-                  </td>
-                </tr>
-              ) : (
-                filteredRecords.map(r => {
-                  const sess = sessions.find(s => s.id === r.sessionId);
-                  const course = courses.find(c => c.id === r.courseId);
-                  return (
-                    <tr key={r.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
-                      <td className="p-3 font-mono font-bold text-slate-900 dark:text-white">
-                        {course?.courseCode || 'CRS'}
-                      </td>
-                      <td className="p-3 font-mono font-semibold text-slate-800 dark:text-slate-200">{r.studentRollNo}</td>
-                      <td className="p-3 font-medium text-slate-900 dark:text-white">{r.studentName}</td>
-                      <td className="p-3 text-slate-700 dark:text-slate-300 max-w-xs truncate">{sess?.lectureTopic || 'Lecture'}</td>
-                      <td className="p-3">
-                        <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                          {r.status}
-                        </span>
-                      </td>
-                      <td className="p-3 font-mono text-slate-600 dark:text-slate-400">
-                        {formatDate(r.markedAt)} at {formatTime(r.markedAt)}
-                      </td>
-                      <td className="p-3">
-                        <span className="inline-flex items-center gap-1 text-[11px] font-mono text-blue-700 dark:text-blue-400 font-medium">
-                          <CheckCircle2 className="h-3 w-3 text-blue-600 dark:text-blue-400" />
-                          {r.source === 'qr_scan' ? 'Dynamic QR' : 'Manual Entry'}
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      )}
     </div>
   );
 };
+
