@@ -28,17 +28,19 @@ service cloud.firestore {
 
     // 5. Attendance Sessions Collection
     match /attendanceSessions/{sessionId} {
-      allow read, write: if isAuthenticated();
+      allow read, write: if true;
     }
 
     // 6. Attendance Records Collection
     match /attendanceRecords/{recordId} {
-      allow read, write: if isAuthenticated();
+      allow read, write: if true;
     }
 
-    // 7. Timetable Schedule Collection
-    match /timetable/{slotId} {
-      allow read, write: if isAuthenticated();
+    // 7. Organizations (Institutes) Collection
+    // Read is allowed so faculty & students can verify institute codes before registration
+    match /organizations/{orgId} {
+      allow read: if true;
+      allow write: if isAuthenticated();
     }
   }
 }

@@ -1,10 +1,21 @@
 export type UserRole = 'teacher' | 'student';
 
+export interface Organization {
+  id: string;
+  code: string;
+  name: string;
+  city?: string;
+  createdAt: string;
+}
+
 export interface UserProfile {
   uid: string;
   fullName: string;
   email: string;
   role: UserRole;
+  organizationId?: string;
+  organizationCode?: string;
+  organizationName?: string;
   studentId?: string; // Roll number for students
   facultyId?: string; // ID for teachers
   department: string;
@@ -17,6 +28,8 @@ export interface UserProfile {
 
 export interface Course {
   id: string;
+  organizationId?: string;
+  organizationCode?: string;
   courseCode: string;
   courseName: string;
   department: string;
@@ -32,6 +45,8 @@ export interface Course {
 
 export interface EnrollmentRequest {
   id: string;
+  organizationId?: string;
+  organizationCode?: string;
   studentId: string; // student's auth UID
   studentRollNo: string;
   studentName: string;
@@ -48,6 +63,8 @@ export interface EnrollmentRequest {
 
 export interface CourseEnrollment {
   id: string;
+  organizationId?: string;
+  organizationCode?: string;
   courseId: string;
   studentUid: string;
   studentName: string;
@@ -67,6 +84,8 @@ export interface GeoLocationConfig {
 
 export interface AttendanceSession {
   id: string;
+  organizationId?: string;
+  organizationCode?: string;
   courseId: string;
   courseCode: string;
   courseName: string;
@@ -86,6 +105,8 @@ export interface AttendanceSession {
 
 export interface AttendanceRecord {
   id: string; // usually session_{sessionId}_student_{studentUid}
+  organizationId?: string;
+  organizationCode?: string;
   sessionId: string;
   courseId: string;
   studentUid: string;
@@ -100,21 +121,4 @@ export interface AttendanceRecord {
     longitude: number;
     distanceMeters?: number;
   };
-}
-
-export type DayOfWeek = 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday';
-
-export interface TimetableSlot {
-  id: string;
-  courseId: string;
-  courseCode: string;
-  courseName: string;
-  teacherId: string;
-  teacherName: string;
-  dayOfWeek: DayOfWeek;
-  startTime: string; // e.g. "09:00"
-  endTime: string;   // e.g. "10:00"
-  room: string;      // e.g. "Hall 302" or "Lab 4"
-  semester: string;
-  department: string;
 }

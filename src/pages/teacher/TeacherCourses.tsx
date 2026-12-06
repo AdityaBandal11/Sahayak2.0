@@ -1,14 +1,15 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
-import { Plus, BookOpen, Users, QrCode, Search, Filter } from 'lucide-react';
+import { Plus, BookOpen, Users, QrCode, Search, Trash2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
 export const TeacherCourses: React.FC = () => {
   const { currentUser } = useAuth();
-  const { courses, addCourse } = useData();
+  const { courses, addCourse, deleteCourse } = useData();
 
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [courseToDelete, setCourseToDelete] = useState<{ id: string; courseCode: string; courseName: string } | null>(null);
   const [search, setSearch] = useState('');
 
   // Course creation form state
@@ -129,12 +130,57 @@ export const TeacherCourses: React.FC = () => {
                   >
                     <QrCode className="h-4 w-4" />
                   </Link>
+                  <button
+                    type="button"
+                    onClick={() => setCourseToDelete({
+                      id: course.id,
+                      courseCode: course.courseCode,
+                      courseName: course.courseName
+                    })}
+                    className="p-1.5 rounded bg-warm-100 hover:bg-red-50 hover:text-red-700 hover:border-red-200 border border-warm-300 text-navy-500 transition-colors"
+                    title="Delete Course"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
                 </div>
               </div>
             </div>
           ))
         )}
       </div>
+
+      {/* Delete Course Confirmation Modal */}
+      {courseToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-900/50 backdrop-blur-sm">
+          <div className="bg-surface rounded-xl border border-warm-300 shadow-elevated w-full max-w-md p-6 space-y-4">
+            <div className="border-b border-warm-200 pb-3">
+              <h3 className="text-base font-bold text-navy-900">Delete Course?</h3>
+              <p className="text-xs text-navy-500 mt-1">
+                Are you sure you want to delete <strong className="text-navy-900">{courseToDelete.courseCode} — {courseToDelete.courseName}</strong>? Active enrollments for this course will also be removed.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setCourseToDelete(null)}
+                className="px-4 py-2 rounded-md text-xs font-medium text-navy-700 hover:bg-warm-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await deleteCourse(courseToDelete.id);
+                  setCourseToDelete(null);
+                }}
+                className="px-4 py-2 rounded-md text-xs font-semibold bg-red-600 hover:bg-red-700 text-white shadow-subtle"
+              >
+                Delete Course
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Course Creation Modal */}
       {isModalOpen && (

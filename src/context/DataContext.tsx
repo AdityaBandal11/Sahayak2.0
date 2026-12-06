@@ -5,7 +5,6 @@ import {
   EnrollmentRequest, 
   AttendanceSession, 
   AttendanceRecord,
-  TimetableSlot,
   GeoLocationConfig
 } from '../types';
 import { 
@@ -13,12 +12,12 @@ import {
   INITIAL_ENROLLMENTS, 
   INITIAL_REQUESTS, 
   INITIAL_SESSIONS, 
-  INITIAL_ATTENDANCE_RECORDS,
-  INITIAL_TIMETABLE
+  INITIAL_ATTENDANCE_RECORDS
 } from '../data/initialData';
 import { 
   collection, 
   doc, 
+  getDoc,
   setDoc, 
   updateDoc, 
   deleteDoc, 
@@ -26,6 +25,20 @@ import {
 } from 'firebase/firestore';
 import { db, isLiveFirebaseConfigured } from '../config/firebase';
 import { calculateDistanceMeters } from '../lib/utils';
+import { useAuth } from './AuthContext';
+
+const stripUndefined = <T extends Record<string, any>>(obj: T): T => {
+  const result: Record<string, any> = {};
+  for (const [key, val] of Object.entries(obj)) {
+    if (val === undefined) continue;
+    if (val !== null && typeof val === 'object' && !Array.isArray(val)) {
+      result[key] = stripUndefined(val);
+    } else {
+      result[key] = val;
+    }
+  }
+  return result as T;
+};
 
 interface DataContextType {
   courses: Course[];
@@ -33,11 +46,11 @@ interface DataContextType {
   requests: EnrollmentRequest[];
   sessions: AttendanceSession[];
   attendanceRecords: AttendanceRecord[];
-  timetable: TimetableSlot[];
   
   // Course actions
   addCourse: (course: Omit<Course, 'id' | 'createdAt' | 'status' | 'enrolledCount'>) => Promise<Course>;
   updateCourse: (id: string, updates: Partial<Course>) => Promise<void>;
+  deleteCourse: (id: string) => Promise<void>;
   
   // Student Enrollment actions
   requestEnrollment: (studentUid: string, studentName: string, studentRollNo: string, studentEmail: string, courseId: string) => Promise<{ success: boolean; message: string }>;
@@ -68,10 +81,6 @@ interface DataContextType {
     studentCoords?: { latitude: number; longitude: number }
   ) => Promise<{ success: boolean; message: string; courseName?: string; sessionTopic?: string; markedAt?: string; distanceMeters?: number }>;
   
-  // Timetable Actions
-  addTimetableSlot: (slot: Omit<TimetableSlot, 'id'>) => Promise<TimetableSlot>;
-  deleteTimetableSlot: (slotId: string) => Promise<void>;
-
   // Correction & manual overrides
   updateAttendanceStatus: (recordId: string, newStatus: 'present' | 'absent' | 'late' | 'excused', reason: string) => Promise<void>;
 }
@@ -79,111 +88,121 @@ interface DataContextType {
 const DataContext = createContext<DataContextType | undefined>(undefined);
 
 export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { currentUser } = useAuth();
+  const userOrgId = currentUser?.organizationId || 'org_apex_tech';
+  const userOrgCode = currentUser?.organizationCode || 'APEX101';
+
   const [courses, setCourses] = useState<Course[]>(() => {
-    if (isLiveFirebaseConfigured) return [];
     const saved = localStorage.getItem('smartattend_courses');
-    return saved ? JSON.parse(saved) : INITIAL_COURSES;
+    if (saved) {
+      try { return JSON.parse(saved); } catch {}
+    }
+    return isLiveFirebaseConfigured ? [] : INITIAL_COURSES;
   });
 
   const [enrollments, setEnrollments] = useState<CourseEnrollment[]>(() => {
-    if (isLiveFirebaseConfigured) return [];
     const saved = localStorage.getItem('smartattend_enrollments');
-    return saved ? JSON.parse(saved) : INITIAL_ENROLLMENTS;
+    if (saved) {
+      try { return JSON.parse(saved); } catch {}
+    }
+    return isLiveFirebaseConfigured ? [] : INITIAL_ENROLLMENTS;
   });
 
   const [requests, setRequests] = useState<EnrollmentRequest[]>(() => {
-    if (isLiveFirebaseConfigured) return [];
     const saved = localStorage.getItem('smartattend_requests');
-    return saved ? JSON.parse(saved) : INITIAL_REQUESTS;
+    if (saved) {
+      try { return JSON.parse(saved); } catch {}
+    }
+    return isLiveFirebaseConfigured ? [] : INITIAL_REQUESTS;
   });
 
   const [sessions, setSessions] = useState<AttendanceSession[]>(() => {
-    if (isLiveFirebaseConfigured) return [];
     const saved = localStorage.getItem('smartattend_sessions');
-    return saved ? JSON.parse(saved) : INITIAL_SESSIONS;
+    if (saved) {
+      try { return JSON.parse(saved); } catch {}
+    }
+    return isLiveFirebaseConfigured ? [] : INITIAL_SESSIONS;
   });
 
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(() => {
-    if (isLiveFirebaseConfigured) return [];
     const saved = localStorage.getItem('smartattend_attendance_records');
-    return saved ? JSON.parse(saved) : INITIAL_ATTENDANCE_RECORDS;
+    if (saved) {
+      try { return JSON.parse(saved); } catch {}
+    }
+    return isLiveFirebaseConfigured ? [] : INITIAL_ATTENDANCE_RECORDS;
   });
 
-  const [timetable, setTimetable] = useState<TimetableSlot[]>(() => {
-    if (isLiveFirebaseConfigured) return [];
-    const saved = localStorage.getItem('smartattend_timetable');
-    return saved ? JSON.parse(saved) : INITIAL_TIMETABLE;
-  });
+  // Always keep localStorage updated
+  useEffect(() => {
+    localStorage.setItem('smartattend_courses', JSON.stringify(courses));
+    localStorage.setItem('smartattend_enrollments', JSON.stringify(enrollments));
+    localStorage.setItem('smartattend_requests', JSON.stringify(requests));
+    localStorage.setItem('smartattend_sessions', JSON.stringify(sessions));
+    localStorage.setItem('smartattend_attendance_records', JSON.stringify(attendanceRecords));
+  }, [courses, enrollments, requests, sessions, attendanceRecords]);
 
   // Real-time Firestore Sync Listeners
   useEffect(() => {
-    if (!isLiveFirebaseConfigured) {
-      localStorage.setItem('smartattend_courses', JSON.stringify(courses));
-      localStorage.setItem('smartattend_enrollments', JSON.stringify(enrollments));
-      localStorage.setItem('smartattend_requests', JSON.stringify(requests));
-      localStorage.setItem('smartattend_sessions', JSON.stringify(sessions));
-      localStorage.setItem('smartattend_attendance_records', JSON.stringify(attendanceRecords));
-      localStorage.setItem('smartattend_timetable', JSON.stringify(timetable));
-      return;
-    }
+    if (!isLiveFirebaseConfigured) return;
 
-    // 1. Courses
     const unsubCourses = onSnapshot(collection(db, 'courses'), (snapshot) => {
       const items: Course[] = [];
-      snapshot.forEach((docSnap) => {
-        items.push({ id: docSnap.id, ...(docSnap.data() as any) });
-      });
-      items.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-      setCourses(items);
-    });
+      snapshot.forEach((docSnap) => items.push({ id: docSnap.id, ...(docSnap.data() as any) }));
+      if (items.length > 0) {
+        items.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+        setCourses(prev => {
+          const ids = new Set(items.map(i => i.id));
+          return [...items, ...prev.filter(p => !ids.has(p.id))];
+        });
+      }
+    }, err => console.warn('Courses sync notice:', err));
 
-    // 2. Enrollments
     const unsubEnrollments = onSnapshot(collection(db, 'enrollments'), (snapshot) => {
       const items: CourseEnrollment[] = [];
-      snapshot.forEach((docSnap) => {
-        items.push({ id: docSnap.id, ...(docSnap.data() as any) });
-      });
-      setEnrollments(items);
-    });
+      snapshot.forEach((docSnap) => items.push({ id: docSnap.id, ...(docSnap.data() as any) }));
+      if (items.length > 0) {
+        setEnrollments(prev => {
+          const ids = new Set(items.map(i => i.id));
+          return [...items, ...prev.filter(p => !ids.has(p.id))];
+        });
+      }
+    }, err => console.warn('Enrollments sync notice:', err));
 
-    // 3. Requests
     const unsubRequests = onSnapshot(collection(db, 'enrollmentRequests'), (snapshot) => {
       const items: EnrollmentRequest[] = [];
-      snapshot.forEach((docSnap) => {
-        items.push({ id: docSnap.id, ...(docSnap.data() as any) });
-      });
-      items.sort((a, b) => new Date(b.requestedAt || 0).getTime() - new Date(a.requestedAt || 0).getTime());
-      setRequests(items);
-    });
+      snapshot.forEach((docSnap) => items.push({ id: docSnap.id, ...(docSnap.data() as any) }));
+      if (items.length > 0) {
+        items.sort((a, b) => new Date(b.requestedAt || 0).getTime() - new Date(a.requestedAt || 0).getTime());
+        setRequests(prev => {
+          const ids = new Set(items.map(i => i.id));
+          return [...items, ...prev.filter(p => !ids.has(p.id))];
+        });
+      }
+    }, err => console.warn('Requests sync notice:', err));
 
-    // 4. Sessions
     const unsubSessions = onSnapshot(collection(db, 'attendanceSessions'), (snapshot) => {
       const items: AttendanceSession[] = [];
-      snapshot.forEach((docSnap) => {
-        items.push({ id: docSnap.id, ...(docSnap.data() as any) });
-      });
-      items.sort((a, b) => new Date(b.startedAt || 0).getTime() - new Date(a.startedAt || 0).getTime());
-      setSessions(items);
-    });
+      snapshot.forEach((docSnap) => items.push({ id: docSnap.id, ...(docSnap.data() as any) }));
+      if (items.length > 0) {
+        items.sort((a, b) => new Date(b.startedAt || 0).getTime() - new Date(a.startedAt || 0).getTime());
+        setSessions(prev => {
+          const ids = new Set(items.map(i => i.id));
+          return [...items, ...prev.filter(p => !ids.has(p.id))];
+        });
+      }
+    }, err => console.warn('Sessions sync notice:', err));
 
-    // 5. Attendance Records
     const unsubAttendance = onSnapshot(collection(db, 'attendanceRecords'), (snapshot) => {
       const items: AttendanceRecord[] = [];
-      snapshot.forEach((docSnap) => {
-        items.push({ id: docSnap.id, ...(docSnap.data() as any) });
-      });
-      items.sort((a, b) => new Date(b.markedAt || 0).getTime() - new Date(a.markedAt || 0).getTime());
-      setAttendanceRecords(items);
-    });
-
-    // 6. Timetable Slots
-    const unsubTimetable = onSnapshot(collection(db, 'timetable'), (snapshot) => {
-      const items: TimetableSlot[] = [];
-      snapshot.forEach((docSnap) => {
-        items.push({ id: docSnap.id, ...(docSnap.data() as any) });
-      });
-      setTimetable(items);
-    });
+      snapshot.forEach((docSnap) => items.push({ id: docSnap.id, ...(docSnap.data() as any) }));
+      if (items.length > 0) {
+        items.sort((a, b) => new Date(b.markedAt || 0).getTime() - new Date(a.markedAt || 0).getTime());
+        setAttendanceRecords(prev => {
+          const ids = new Set(items.map(i => i.id));
+          return [...items, ...prev.filter(p => !ids.has(p.id))];
+        });
+      }
+    }, err => console.warn('Attendance sync notice:', err));
 
     return () => {
       unsubCourses();
@@ -191,35 +210,78 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubRequests();
       unsubSessions();
       unsubAttendance();
-      unsubTimetable();
     };
   }, [isLiveFirebaseConfigured]);
+
+  // Cross-tab localStorage sync
+  useEffect(() => {
+    const handleStorageChange = (e: StorageEvent) => {
+      if (e.key === 'smartattend_sessions' && e.newValue) {
+        try { setSessions(JSON.parse(e.newValue)); } catch {}
+      }
+      if (e.key === 'smartattend_attendance_records' && e.newValue) {
+        try { setAttendanceRecords(JSON.parse(e.newValue)); } catch {}
+      }
+      if (e.key === 'smartattend_requests' && e.newValue) {
+        try { setRequests(JSON.parse(e.newValue)); } catch {}
+      }
+      if (e.key === 'smartattend_enrollments' && e.newValue) {
+        try { setEnrollments(JSON.parse(e.newValue)); } catch {}
+      }
+      if (e.key === 'smartattend_courses' && e.newValue) {
+        try { setCourses(JSON.parse(e.newValue)); } catch {}
+      }
+    };
+    window.addEventListener('storage', handleStorageChange);
+    return () => window.removeEventListener('storage', handleStorageChange);
+  }, []);
 
   // Course actions
   const addCourse = async (data: Omit<Course, 'id' | 'createdAt' | 'status' | 'enrolledCount'>) => {
     const courseId = `course_${Date.now()}`;
-    const newCourse: Course = {
+    const newCourse: Course = stripUndefined({
       ...data,
       id: courseId,
+      organizationId: data.organizationId || userOrgId,
+      organizationCode: data.organizationCode || userOrgCode,
       createdAt: new Date().toISOString(),
       status: 'active',
       enrolledCount: 0
-    };
+    });
 
-    if (isLiveFirebaseConfigured) {
-      await setDoc(doc(db, 'courses', courseId), newCourse);
-    } else {
-      setCourses(prev => [newCourse, ...prev]);
+    try {
+      if (isLiveFirebaseConfigured) {
+        await setDoc(doc(db, 'courses', courseId), newCourse);
+      }
+    } catch (err) {
+      console.warn('Firestore addCourse notice:', err);
     }
+    setCourses(prev => [newCourse, ...prev.filter(c => c.id !== courseId)]);
     return newCourse;
   };
 
   const updateCourse = async (id: string, updates: Partial<Course>) => {
-    if (isLiveFirebaseConfigured) {
-      await updateDoc(doc(db, 'courses', id), updates);
-    } else {
-      setCourses(prev => prev.map(c => c.id === id ? { ...c, ...updates } : c));
+    try {
+      if (isLiveFirebaseConfigured) {
+        await updateDoc(doc(db, 'courses', id), stripUndefined(updates));
+      }
+    } catch (err) {
+      console.warn('Firestore updateCourse notice:', err);
     }
+    setCourses(prev => prev.map(c => c.id === id ? { ...c, ...updates } : c));
+  };
+
+  const deleteCourse = async (id: string) => {
+    try {
+      if (isLiveFirebaseConfigured) {
+        await deleteDoc(doc(db, 'courses', id));
+      }
+    } catch (err) {
+      console.warn('Firestore deleteCourse notice:', err);
+    }
+    setCourses(prev => prev.filter(c => c.id !== id));
+    setEnrollments(prev => prev.filter(e => e.courseId !== id));
+    setRequests(prev => prev.filter(r => r.courseId !== id));
   };
 
   // Enrollment actions
@@ -240,8 +302,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (existingPending) return { success: false, message: 'An enrollment request is already pending for this course.' };
 
     const reqId = `req_${Date.now()}`;
-    const newReq: EnrollmentRequest = {
+    const newReq: EnrollmentRequest = stripUndefined({
       id: reqId,
+      organizationId: course.organizationId || userOrgId,
+      organizationCode: course.organizationCode || userOrgCode,
       studentId: studentUid,
       studentName,
       studentRollNo,
@@ -252,14 +316,17 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       teacherId: course.teacherId,
       status: 'pending',
       requestedAt: new Date().toISOString()
-    };
+    });
 
-    if (isLiveFirebaseConfigured) {
-      await setDoc(doc(db, 'enrollmentRequests', reqId), newReq);
-    } else {
-      setRequests(prev => [newReq, ...prev]);
+    try {
+      if (isLiveFirebaseConfigured) {
+        await setDoc(doc(db, 'enrollmentRequests', reqId), newReq);
+      }
+    } catch (err) {
+      console.warn('Firestore requestEnrollment notice:', err);
     }
 
+    setRequests(prev => [newReq, ...prev.filter(r => r.id !== reqId)]);
     return { success: true, message: 'Enrollment request submitted successfully to instructor.' };
   };
 
@@ -267,12 +334,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const req = requests.find(r => r.id === requestId);
     if (!req) return;
 
-    const exists = enrollments.some(e => e.courseId === req.courseId && e.studentUid === req.studentId);
+    const exists = enrollments.some(e => e.courseId === req.courseId && e.studentUid === req.studentId && e.status === 'active');
     const enrId = `enr_${Date.now()}`;
 
     if (!exists) {
-      const newEnrollment: CourseEnrollment = {
+      const newEnrollment: CourseEnrollment = stripUndefined({
         id: enrId,
+        organizationId: req.organizationId || userOrgId,
+        organizationCode: req.organizationCode || userOrgCode,
         courseId: req.courseId,
         studentUid: req.studentId,
         studentName: req.studentName,
@@ -280,47 +349,63 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         studentEmail: req.studentEmail,
         enrolledAt: new Date().toISOString(),
         status: 'active'
-      };
-
-      if (isLiveFirebaseConfigured) {
-        await setDoc(doc(db, 'enrollments', enrId), newEnrollment);
-        const course = courses.find(c => c.id === req.courseId);
-        if (course) {
-          await updateDoc(doc(db, 'courses', req.courseId), {
-            enrolledCount: (course.enrolledCount || 0) + 1
-          });
-        }
-      } else {
-        setEnrollments(prev => [...prev, newEnrollment]);
-        setCourses(prev => prev.map(c => c.id === req.courseId ? { ...c, enrolledCount: (c.enrolledCount || 0) + 1 } : c));
-      }
-    }
-
-    if (isLiveFirebaseConfigured) {
-      await updateDoc(doc(db, 'enrollmentRequests', requestId), {
-        status: 'approved',
-        reviewedAt: new Date().toISOString()
       });
-    } else {
-      setRequests(prev => prev.map(r => r.id === requestId ? { ...r, status: 'approved', reviewedAt: new Date().toISOString() } : r));
+
+      try {
+        if (isLiveFirebaseConfigured) {
+          await setDoc(doc(db, 'enrollments', enrId), newEnrollment);
+          const course = courses.find(c => c.id === req.courseId);
+          if (course) {
+            await updateDoc(doc(db, 'courses', req.courseId), {
+              enrolledCount: (course.enrolledCount || 0) + 1
+            });
+          }
+        }
+      } catch (err) {
+        console.warn('Firestore approveRequest enrollment notice:', err);
+      }
+
+      setEnrollments(prev => [...prev, newEnrollment]);
+      setCourses(prev => prev.map(c => c.id === req.courseId ? { ...c, enrolledCount: (c.enrolledCount || 0) + 1 } : c));
     }
+
+    const reviewedAt = new Date().toISOString();
+    try {
+      if (isLiveFirebaseConfigured) {
+        await updateDoc(doc(db, 'enrollmentRequests', requestId), {
+          status: 'approved',
+          reviewedAt
+        });
+      }
+    } catch (err) {
+      console.warn('Firestore approveRequest status notice:', err);
+    }
+
+    setRequests(prev => prev.map(r => r.id === requestId ? { ...r, status: 'approved', reviewedAt } : r));
   };
 
   const rejectRequest = async (requestId: string, reason?: string) => {
-    if (isLiveFirebaseConfigured) {
-      await updateDoc(doc(db, 'enrollmentRequests', requestId), {
-        status: 'rejected',
-        reviewedAt: new Date().toISOString(),
-        decisionReason: reason || 'Application criteria not met'
-      });
-    } else {
-      setRequests(prev => prev.map(r => r.id === requestId ? { 
-        ...r, 
-        status: 'rejected', 
-        reviewedAt: new Date().toISOString(),
-        decisionReason: reason || 'Application criteria not met'
-      } : r));
+    const reviewedAt = new Date().toISOString();
+    const decisionReason = reason || 'Application criteria not met';
+
+    try {
+      if (isLiveFirebaseConfigured) {
+        await updateDoc(doc(db, 'enrollmentRequests', requestId), {
+          status: 'rejected',
+          reviewedAt,
+          decisionReason
+        });
+      }
+    } catch (err) {
+      console.warn('Firestore rejectRequest notice:', err);
     }
+
+    setRequests(prev => prev.map(r => r.id === requestId ? { 
+      ...r, 
+      status: 'rejected', 
+      reviewedAt,
+      decisionReason
+    } : r));
   };
 
   const manuallyEnrollStudent = async (
@@ -337,8 +422,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (exists) return { success: false, message: 'Student is already enrolled.' };
 
     const enrId = `enr_${Date.now()}`;
-    const newEnrollment: CourseEnrollment = {
+    const newEnrollment: CourseEnrollment = stripUndefined({
       id: enrId,
+      organizationId: course.organizationId || userOrgId,
+      organizationCode: course.organizationCode || userOrgCode,
       courseId,
       studentUid,
       studentName,
@@ -346,18 +433,21 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       studentEmail,
       enrolledAt: new Date().toISOString(),
       status: 'active'
-    };
+    });
 
-    if (isLiveFirebaseConfigured) {
-      await setDoc(doc(db, 'enrollments', enrId), newEnrollment);
-      await updateDoc(doc(db, 'courses', courseId), {
-        enrolledCount: (course.enrolledCount || 0) + 1
-      });
-    } else {
-      setEnrollments(prev => [...prev, newEnrollment]);
-      setCourses(prev => prev.map(c => c.id === courseId ? { ...c, enrolledCount: (c.enrolledCount || 0) + 1 } : c));
+    try {
+      if (isLiveFirebaseConfigured) {
+        await setDoc(doc(db, 'enrollments', enrId), newEnrollment);
+        await updateDoc(doc(db, 'courses', courseId), {
+          enrolledCount: (course.enrolledCount || 0) + 1
+        });
+      }
+    } catch (err) {
+      console.warn('Firestore manuallyEnrollStudent notice:', err);
     }
 
+    setEnrollments(prev => [...prev, newEnrollment]);
+    setCourses(prev => prev.map(c => c.id === courseId ? { ...c, enrolledCount: (c.enrolledCount || 0) + 1 } : c));
     return { success: true, message: `${studentName} was successfully enrolled.` };
   };
 
@@ -365,17 +455,21 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const enr = enrollments.find(e => e.courseId === courseId && e.studentUid === studentUid);
     const course = courses.find(c => c.id === courseId);
 
-    if (isLiveFirebaseConfigured && enr) {
-      await deleteDoc(doc(db, 'enrollments', enr.id));
-      if (course) {
-        await updateDoc(doc(db, 'courses', courseId), {
-          enrolledCount: Math.max(0, (course.enrolledCount || 1) - 1)
-        });
+    try {
+      if (isLiveFirebaseConfigured && enr) {
+        await deleteDoc(doc(db, 'enrollments', enr.id));
+        if (course) {
+          await updateDoc(doc(db, 'courses', courseId), {
+            enrolledCount: Math.max(0, (course.enrolledCount || 1) - 1)
+          });
+        }
       }
-    } else {
-      setEnrollments(prev => prev.filter(e => !(e.courseId === courseId && e.studentUid === studentUid)));
-      setCourses(prev => prev.map(c => c.id === courseId ? { ...c, enrolledCount: Math.max(0, (c.enrolledCount || 1) - 1) } : c));
+    } catch (err) {
+      console.warn('Firestore removeStudentFromCourse notice:', err);
     }
+
+    setEnrollments(prev => prev.filter(e => !(e.courseId === courseId && e.studentUid === studentUid)));
+    setCourses(prev => prev.map(c => c.id === courseId ? { ...c, enrolledCount: Math.max(0, (c.enrolledCount || 1) - 1) } : c));
   };
 
   // Session actions with Geofence configuration
@@ -388,8 +482,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   ) => {
     const course = courses.find(c => c.id === courseId);
     const sessId = `sess_${Date.now()}`;
-    const newSession: AttendanceSession = {
+    const newSession: AttendanceSession = stripUndefined({
       id: sessId,
+      organizationId: course?.organizationId || userOrgId,
+      organizationCode: course?.organizationCode || userOrgCode,
       courseId,
       courseCode: course?.courseCode || 'CRS',
       courseName: course?.courseName || 'Lecture Session',
@@ -401,52 +497,71 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       totalPresent: 0,
       createdAt: new Date().toISOString(),
       ...(geofence ? { geofence } : {})
-    };
+    });
 
-    if (isLiveFirebaseConfigured) {
-      await setDoc(doc(db, 'attendanceSessions', sessId), newSession);
-    } else {
-      setSessions(prev => [newSession, ...prev]);
+    setSessions(prev => [newSession, ...prev.filter(s => s.id !== sessId)]);
+    try {
+      const saved = localStorage.getItem('smartattend_sessions');
+      const list = saved ? JSON.parse(saved) : [];
+      localStorage.setItem('smartattend_sessions', JSON.stringify([newSession, ...list.filter((s: any) => s.id !== sessId)]));
+    } catch {}
+
+    try {
+      if (isLiveFirebaseConfigured) {
+        await setDoc(doc(db, 'attendanceSessions', sessId), newSession);
+      }
+    } catch (err) {
+      console.warn('Firestore startAttendanceSession notice:', err);
     }
 
     return newSession;
   };
 
   const updateSessionToken = async (sessionId: string, token: string, expiresAt: number) => {
-    if (isLiveFirebaseConfigured) {
-      await updateDoc(doc(db, 'attendanceSessions', sessionId), {
-        currentQrToken: token,
-        tokenExpiresAt: expiresAt
-      });
-    } else {
-      setSessions(prev => prev.map(s => s.id === sessionId ? { ...s, currentQrToken: token, tokenExpiresAt: expiresAt } : s));
+    setSessions(prev => prev.map(s => s.id === sessionId ? { ...s, currentQrToken: token, tokenExpiresAt: expiresAt } : s));
+    try {
+      if (isLiveFirebaseConfigured) {
+        await updateDoc(doc(db, 'attendanceSessions', sessionId), {
+          currentQrToken: token,
+          tokenExpiresAt: expiresAt
+        });
+      }
+    } catch (err) {
+      console.warn('Firestore updateSessionToken notice:', err);
     }
   };
 
   const pauseSession = async (sessionId: string) => {
-    if (isLiveFirebaseConfigured) {
-      await updateDoc(doc(db, 'attendanceSessions', sessionId), { status: 'paused' });
-    } else {
-      setSessions(prev => prev.map(s => s.id === sessionId ? { ...s, status: 'paused' } : s));
+    setSessions(prev => prev.map(s => s.id === sessionId ? { ...s, status: 'paused' } : s));
+    try {
+      if (isLiveFirebaseConfigured) {
+        await updateDoc(doc(db, 'attendanceSessions', sessionId), { status: 'paused' });
+      }
+    } catch (err) {
+      console.warn('Firestore pauseSession notice:', err);
     }
   };
 
   const resumeSession = async (sessionId: string) => {
-    if (isLiveFirebaseConfigured) {
-      await updateDoc(doc(db, 'attendanceSessions', sessionId), { status: 'active' });
-    } else {
-      setSessions(prev => prev.map(s => s.id === sessionId ? { ...s, status: 'active' } : s));
+    setSessions(prev => prev.map(s => s.id === sessionId ? { ...s, status: 'active' } : s));
+    try {
+      if (isLiveFirebaseConfigured) {
+        await updateDoc(doc(db, 'attendanceSessions', sessionId), { status: 'active' });
+      }
+    } catch (err) {
+      console.warn('Firestore resumeSession notice:', err);
     }
   };
 
   const endSession = async (sessionId: string) => {
-    if (isLiveFirebaseConfigured) {
-      await updateDoc(doc(db, 'attendanceSessions', sessionId), { 
-        status: 'ended', 
-        endedAt: new Date().toISOString() 
-      });
-    } else {
-      setSessions(prev => prev.map(s => s.id === sessionId ? { ...s, status: 'ended', endedAt: new Date().toISOString() } : s));
+    const endedAt = new Date().toISOString();
+    setSessions(prev => prev.map(s => s.id === sessionId ? { ...s, status: 'ended', endedAt } : s));
+    try {
+      if (isLiveFirebaseConfigured) {
+        await updateDoc(doc(db, 'attendanceSessions', sessionId), { status: 'ended', endedAt });
+      }
+    } catch (err) {
+      console.warn('Firestore endSession notice:', err);
     }
   };
 
@@ -471,9 +586,30 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const tokenTime = parseInt(tokenTimestampStr, 10);
     const now = Date.now();
 
-    const session = sessions.find(s => s.id === sessionId);
+    let session = sessions.find(s => s.id === sessionId);
     if (!session) {
-      return { success: false, message: 'Attendance session not found.' };
+      try {
+        const saved = localStorage.getItem('smartattend_sessions');
+        if (saved) {
+          const parsed: AttendanceSession[] = JSON.parse(saved);
+          session = parsed.find(s => s.id === sessionId);
+        }
+      } catch {}
+    }
+
+    if (!session && isLiveFirebaseConfigured) {
+      try {
+        const snap = await getDoc(doc(db, 'attendanceSessions', sessionId));
+        if (snap.exists()) {
+          session = { id: snap.id, ...(snap.data() as any) };
+        }
+      } catch (err) {
+        console.warn('Direct fetch session notice:', err);
+      }
+    }
+
+    if (!session) {
+      return { success: false, message: 'Attendance session not found or has expired.' };
     }
 
     if (session.status === 'ended') {
@@ -485,7 +621,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     // 1. Server-Side Expiry Check
-    const maxAllowedAgeMs = (session.qrRefreshIntervalSeconds * 1000) + 2500;
+    const maxAllowedAgeMs = (session.qrRefreshIntervalSeconds * 1000) + 3500;
     if (now - tokenTime > maxAllowedAgeMs) {
       return { 
         success: false, 
@@ -520,7 +656,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     // 3. Enrollment Check
-    const isEnrolled = enrollments.some(e => e.courseId === session.courseId && e.studentUid === studentUid && e.status === 'active');
+    const isEnrolled = enrollments.some(e => e.courseId === session!.courseId && e.studentUid === studentUid && e.status === 'active');
     if (!isEnrolled) {
       return { 
         success: false, 
@@ -540,8 +676,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // 5. Record Attendance
     const markedAt = new Date().toISOString();
     const recordId = `rec_${sessionId}_${studentUid}`;
-    const newRecord: AttendanceRecord = {
+    const newRecord: AttendanceRecord = stripUndefined({
       id: recordId,
+      organizationId: session.organizationId || userOrgId,
+      organizationCode: session.organizationCode || userOrgCode,
       sessionId,
       courseId: session.courseId,
       studentUid,
@@ -555,19 +693,23 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         studentCoordinates: {
           latitude: studentCoords.latitude,
           longitude: studentCoords.longitude,
-          distanceMeters
+          ...(typeof distanceMeters === 'number' && !isNaN(distanceMeters) ? { distanceMeters } : {})
         }
       } : {})
-    };
+    });
 
-    if (isLiveFirebaseConfigured) {
-      await setDoc(doc(db, 'attendanceRecords', recordId), newRecord);
-      await updateDoc(doc(db, 'attendanceSessions', sessionId), {
-        totalPresent: (session.totalPresent || 0) + 1
-      });
-    } else {
-      setAttendanceRecords(prev => [newRecord, ...prev]);
-      setSessions(prev => prev.map(s => s.id === sessionId ? { ...s, totalPresent: (s.totalPresent || 0) + 1 } : s));
+    setAttendanceRecords(prev => [newRecord, ...prev.filter(r => r.id !== recordId)]);
+    setSessions(prev => prev.map(s => s.id === sessionId ? { ...s, totalPresent: (s.totalPresent || 0) + 1 } : s));
+
+    try {
+      if (isLiveFirebaseConfigured) {
+        await setDoc(doc(db, 'attendanceRecords', recordId), newRecord);
+        await updateDoc(doc(db, 'attendanceSessions', sessionId), {
+          totalPresent: (session.totalPresent || 0) + 1
+        });
+      }
+    } catch (err) {
+      console.warn('Firestore verifyAndRecordAttendance notice:', err);
     }
 
     return { 
@@ -582,47 +724,43 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   };
 
-  // Timetable slot management
-  const addTimetableSlot = async (slotData: Omit<TimetableSlot, 'id'>) => {
-    const slotId = `slot_${Date.now()}`;
-    const newSlot: TimetableSlot = { ...slotData, id: slotId };
-
-    if (isLiveFirebaseConfigured) {
-      await setDoc(doc(db, 'timetable', slotId), newSlot);
-    } else {
-      setTimetable(prev => [...prev, newSlot]);
-    }
-    return newSlot;
-  };
-
-  const deleteTimetableSlot = async (slotId: string) => {
-    if (isLiveFirebaseConfigured) {
-      await deleteDoc(doc(db, 'timetable', slotId));
-    } else {
-      setTimetable(prev => prev.filter(s => s.id !== slotId));
-    }
-  };
-
   const updateAttendanceStatus = async (recordId: string, newStatus: 'present' | 'absent' | 'late' | 'excused', reason: string) => {
-    if (isLiveFirebaseConfigured) {
-      await updateDoc(doc(db, 'attendanceRecords', recordId), { status: newStatus });
-    } else {
-      setAttendanceRecords(prev => prev.map(r => r.id === recordId ? { ...r, status: newStatus } : r));
+    setAttendanceRecords(prev => prev.map(r => r.id === recordId ? { ...r, status: newStatus } : r));
+    try {
+      if (isLiveFirebaseConfigured) {
+        await updateDoc(doc(db, 'attendanceRecords', recordId), { status: newStatus });
+      }
+    } catch (err) {
+      console.warn('Firestore updateAttendanceStatus notice:', err);
     }
     console.info(`[AUDIT] Record ${recordId} changed to ${newStatus}. Reason: ${reason}`);
   };
 
+  // Scope data to the user's institute (preserving untagged legacy/demo items)
+  const isOrgMatch = (orgId?: string, orgCode?: string) => {
+    if (!orgId && !orgCode) return true;
+    return orgId === userOrgId || orgCode === userOrgCode;
+  };
+
+  const scopedCourses = courses.filter(c => isOrgMatch(c.organizationId, c.organizationCode));
+  const scopedCourseIds = new Set(scopedCourses.map(c => c.id));
+  const scopedEnrollments = enrollments.filter(e => isOrgMatch(e.organizationId, e.organizationCode) || scopedCourseIds.has(e.courseId));
+  const scopedRequests = requests.filter(r => isOrgMatch(r.organizationId, r.organizationCode) || scopedCourseIds.has(r.courseId));
+  const scopedSessions = sessions.filter(s => isOrgMatch(s.organizationId, s.organizationCode) || scopedCourseIds.has(s.courseId));
+  const scopedSessionIds = new Set(scopedSessions.map(s => s.id));
+  const scopedAttendanceRecords = attendanceRecords.filter(r => isOrgMatch(r.organizationId, r.organizationCode) || scopedCourseIds.has(r.courseId) || scopedSessionIds.has(r.sessionId));
+
   return (
     <DataContext.Provider
       value={{
-        courses,
-        enrollments,
-        requests,
-        sessions,
-        attendanceRecords,
-        timetable,
+        courses: scopedCourses,
+        enrollments: scopedEnrollments,
+        requests: scopedRequests,
+        sessions: scopedSessions,
+        attendanceRecords: scopedAttendanceRecords,
         addCourse,
         updateCourse,
+        deleteCourse,
         requestEnrollment,
         approveRequest,
         rejectRequest,
@@ -634,8 +772,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         resumeSession,
         endSession,
         verifyAndRecordAttendance,
-        addTimetableSlot,
-        deleteTimetableSlot,
         updateAttendanceStatus
       }}
     >

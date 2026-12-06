@@ -9,9 +9,7 @@ import {
   GraduationCap, 
   TrendingUp,
   Radio,
-  MapPin,
-  Calendar,
-  ChevronRight
+  MapPin
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
@@ -19,7 +17,7 @@ import { formatTime } from '../lib/utils';
 
 export const StudentDashboard: React.FC = () => {
   const { currentUser } = useAuth();
-  const { courses, enrollments, sessions, attendanceRecords, requests, timetable } = useData();
+  const { courses, enrollments, sessions, attendanceRecords } = useData();
 
   const myEnrollments = enrollments.filter(e => e.studentUid === currentUser?.uid && e.status === 'active');
   const enrolledCourseIds = myEnrollments.map(e => e.courseId);
@@ -30,13 +28,6 @@ export const StudentDashboard: React.FC = () => {
     s => enrolledCourseIds.includes(s.courseId) && (s.status === 'active' || s.status === 'paused')
   );
 
-  // Today's Day Name
-  const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  const todayDayName = days[new Date().getDay()];
-  const todaySchedule = timetable.filter(
-    t => enrolledCourseIds.includes(t.courseId) && t.dayOfWeek === todayDayName
-  );
-
   // Compute attendance stats
   const eligibleSessions = sessions.filter(s => enrolledCourseIds.includes(s.courseId) && s.status === 'ended');
   const myAttendanceRecords = attendanceRecords.filter(r => r.studentUid === currentUser?.uid && r.status === 'present');
@@ -45,7 +36,6 @@ export const StudentDashboard: React.FC = () => {
   const totalConducted = Math.max(eligibleSessions.length, 1);
   const overallPercentage = Math.round((attendedCount / totalConducted) * 100);
 
-  const pendingRequests = requests.filter(r => r.studentId === currentUser?.uid && r.status === 'pending');
   const isBelowThreshold = overallPercentage < 75;
 
   return (
@@ -71,13 +61,6 @@ export const StudentDashboard: React.FC = () => {
           >
             <QrCode className="h-4 w-4" />
             <span>Scan QR for Attendance</span>
-          </Link>
-          <Link
-            to="/student/timetable"
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-md bg-surface border border-warm-300 text-navy-800 hover:bg-warm-100 text-xs font-semibold shadow-subtle transition-colors"
-          >
-            <Calendar className="h-4 w-4" />
-            <span>My Schedule</span>
           </Link>
         </div>
       </div>
@@ -214,93 +197,58 @@ export const StudentDashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* Main Grid: Today's Schedule & Enrolled Courses */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Enrolled Courses Breakdown (2 cols) */}
-        <div className="lg:col-span-2 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-navy-900 tracking-tight">Enrolled Courses & Standing</h2>
-            <Link to="/student/join" className="text-xs text-primary font-medium hover:underline">
-              Browse Catalog &rarr;
-            </Link>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {myCourses.map(course => {
-              const courseSessions = sessions.filter(s => s.courseId === course.id && s.status === 'ended');
-              const courseAttended = attendanceRecords.filter(
-                r => r.courseId === course.id && r.studentUid === currentUser?.uid && r.status === 'present'
-              ).length;
-              const percentage = courseSessions.length > 0 ? Math.round((courseAttended / courseSessions.length) * 100) : 100;
-
-              return (
-                <div 
-                  key={course.id}
-                  className="p-5 rounded-lg bg-surface border border-warm-300 shadow-subtle flex flex-col justify-between space-y-4 hover:border-warm-400 transition-all"
-                >
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-warm-200 text-navy-800 border border-warm-300">
-                        {course.courseCode}
-                      </span>
-                      <span className={`text-xs font-mono font-bold ${percentage >= 75 ? 'text-emerald-700' : 'text-amber-600'}`}>
-                        {percentage}%
-                      </span>
-                    </div>
-                    <h3 className="text-sm font-semibold text-navy-900">{course.courseName}</h3>
-                    <p className="text-xs text-navy-500">Instructor: {course.teacherName}</p>
-                  </div>
-
-                  <div className="space-y-2 pt-2 border-t border-warm-200">
-                    <div className="w-full bg-warm-200 h-1.5 rounded-full overflow-hidden">
-                      <div 
-                        className={`h-full ${percentage >= 75 ? 'bg-primary' : 'bg-amber-500'}`} 
-                        style={{ width: `${Math.min(100, percentage)}%` }} 
-                      />
-                    </div>
-                    <div className="flex items-center justify-between text-[11px] font-mono text-navy-500">
-                      <span>{courseAttended} of {courseSessions.length} attended</span>
-                      <Link to="/student/history" className="text-primary hover:underline">
-                        View log &rarr;
-                      </Link>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+      {/* Enrolled Courses & Standing */}
+      <div className="space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-semibold text-navy-900 tracking-tight">Enrolled Courses & Standing</h2>
+          <Link to="/student/join" className="text-xs text-primary font-medium hover:underline">
+            Browse Catalog &rarr;
+          </Link>
         </div>
 
-        {/* Today's Timetable Widget */}
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <Calendar className="h-4 w-4 text-primary" />
-              <h2 className="text-base font-semibold text-navy-900 tracking-tight">Today ({todayDayName})</h2>
-            </div>
-            <Link to="/student/timetable" className="text-xs text-primary font-medium hover:underline">
-              Full Week
-            </Link>
-          </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {myCourses.map(course => {
+            const courseSessions = sessions.filter(s => s.courseId === course.id && s.status === 'ended');
+            const courseAttended = attendanceRecords.filter(
+              r => r.courseId === course.id && r.studentUid === currentUser?.uid && r.status === 'present'
+            ).length;
+            const percentage = courseSessions.length > 0 ? Math.round((courseAttended / courseSessions.length) * 100) : 100;
 
-          <div className="p-4 rounded-lg bg-surface border border-warm-300 shadow-subtle space-y-3">
-            {todaySchedule.length === 0 ? (
-              <p className="text-xs text-navy-500 italic py-6 text-center">
-                No lectures scheduled for today.
-              </p>
-            ) : (
-              todaySchedule.map(slot => (
-                <div key={slot.id} className="p-3 rounded-md bg-warm-100 border border-warm-200 space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-navy-900 font-mono">{slot.courseCode}</span>
-                    <span className="text-navy-600 font-mono text-[11px]">{slot.startTime} - {slot.endTime}</span>
+            return (
+              <div 
+                key={course.id}
+                className="p-5 rounded-lg bg-surface border border-warm-300 shadow-subtle flex flex-col justify-between space-y-4 hover:border-warm-400 transition-all"
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-warm-200 text-navy-800 border border-warm-300">
+                      {course.courseCode}
+                    </span>
+                    <span className={`text-xs font-mono font-bold ${percentage >= 75 ? 'text-emerald-700' : 'text-amber-600'}`}>
+                      {percentage}%
+                    </span>
                   </div>
-                  <p className="text-xs text-navy-700 font-medium truncate">{slot.courseName}</p>
-                  <p className="text-[11px] text-navy-500 font-mono">Room: {slot.room} &bull; {slot.teacherName}</p>
+                  <h3 className="text-sm font-semibold text-navy-900">{course.courseName}</h3>
+                  <p className="text-xs text-navy-500">Instructor: {course.teacherName}</p>
                 </div>
-              ))
-            )}
-          </div>
+
+                <div className="space-y-2 pt-2 border-t border-warm-200">
+                  <div className="w-full bg-warm-200 h-1.5 rounded-full overflow-hidden">
+                    <div 
+                      className={`h-full ${percentage >= 75 ? 'bg-primary' : 'bg-amber-500'}`} 
+                      style={{ width: `${Math.min(100, percentage)}%` }} 
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] font-mono text-navy-500">
+                    <span>{courseAttended} of {courseSessions.length} attended</span>
+                    <Link to="/student/history" className="text-primary hover:underline">
+                      View log &rarr;
+                    </Link>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
     </div>

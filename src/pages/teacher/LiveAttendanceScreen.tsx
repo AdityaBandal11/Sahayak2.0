@@ -16,7 +16,8 @@ import {
   EyeOff,
   CheckCircle,
   AlertTriangle,
-  MapPin
+  MapPin,
+  ArrowLeft
 } from 'lucide-react';
 import { useData } from '../../context/DataContext';
 import { formatTime } from '../../lib/utils';
@@ -187,7 +188,7 @@ export const LiveAttendanceScreen: React.FC = () => {
             </button>
           ) : null}
 
-          {session.status !== 'ended' && (
+          {session.status !== 'ended' ? (
             <button
               onClick={() => {
                 if (window.confirm('Are you sure you want to finalize and end this attendance session?')) {
@@ -199,6 +200,15 @@ export const LiveAttendanceScreen: React.FC = () => {
             >
               <Square className="h-3.5 w-3.5" />
               <span>End Session</span>
+            </button>
+          ) : (
+            <button
+              onClick={() => navigate('/teacher')}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-navy-800 hover:bg-navy-700 text-white text-xs font-medium transition-colors border border-navy-700"
+              title="Go back to dashboard"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Go Back</span>
             </button>
           )}
 
@@ -281,12 +291,21 @@ export const LiveAttendanceScreen: React.FC = () => {
               <CheckCircle className="h-12 w-12 text-teal-400 mx-auto" />
               <h3 className="text-xl font-bold text-white">Session Finalized</h3>
               <p className="text-sm text-navy-300">This lecture attendance is marked complete. Attendance submissions are officially closed.</p>
-              <button
-                onClick={() => navigate('/teacher/history')}
-                className="px-5 py-2.5 bg-navy-800 hover:bg-navy-700 text-white rounded-md text-xs font-bold transition-all border border-navy-700"
-              >
-                View Attendance Record
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                <button
+                  onClick={() => navigate('/teacher')}
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 bg-primary hover:bg-primary-hover text-white rounded-md text-xs font-bold transition-all"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>Go Back</span>
+                </button>
+                <button
+                  onClick={() => navigate('/teacher/history')}
+                  className="px-5 py-2.5 bg-navy-800 hover:bg-navy-700 text-white rounded-md text-xs font-bold transition-all border border-navy-700"
+                >
+                  View Attendance Record
+                </button>
+              </div>
             </div>
           )}
         </div>
