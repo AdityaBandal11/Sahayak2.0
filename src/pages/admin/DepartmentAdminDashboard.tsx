@@ -27,11 +27,36 @@ import {
   Copy,
   Check,
   Link2,
-  Key
+  Key,
+  Upload,
+  Download,
+  FileSpreadsheet
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import { NavLink } from 'react-router-dom';
-import { YearOfStudy, SubjectAllocation, DayOfWeek } from '../../types';
+import { YearOfStudy, SubjectAllocation, DayOfWeek, TimetableSlot } from '../../types';
 import { buildDivisionJoinCode, getDepartmentCodes } from '../../lib/joinCodes';
+
+const YEAR_SEMESTER_MAP: Record<YearOfStudy, string[]> = {
+  'First Year': ['Semester 1', 'Semester 2'],
+  'Second Year': ['Semester 3', 'Semester 4'],
+  'Third Year': ['Semester 5', 'Semester 6'],
+  'Fourth Year': ['Semester 7', 'Semester 8']
+};
+
+const ALL_YEARS: YearOfStudy[] = ['First Year', 'Second Year', 'Third Year', 'Fourth Year'];
+
+const STANDARD_PERIODS = [
+  { label: '09:00 – 10:00', start: '09:00', end: '10:00' },
+  { label: '10:00 – 11:00', start: '10:00', end: '11:00' },
+  { label: '11:15 – 12:15', start: '11:15', end: '12:15' },
+  { label: '12:15 – 13:15', start: '12:15', end: '13:15' },
+  { label: '14:00 – 15:00', start: '14:00', end: '15:00' },
+  { label: '15:00 – 16:00', start: '15:00', end: '16:00' },
+  { label: '16:00 – 17:00', start: '16:00', end: '17:00' },
+  { label: '14:00 – 16:00 (2h Lab)', start: '14:00', end: '16:00' },
+  { label: '10:00 – 12:00 (2h Lab)', start: '10:00', end: '12:00' }
+];
 
 export const DepartmentAdminDashboard: React.FC = () => {
   const { currentUser, currentOrg } = useAuth();
@@ -51,13 +76,17 @@ export const DepartmentAdminDashboard: React.FC = () => {
     updateSubjectAllocation,
     removeSubjectAllocation,
     bulkAddStudentsToDivision,
+    bulkImportFacultyWithAuthToDepartment,
+    bulkAddCoursesForYear,
+    deleteCourse,
+    saveAndPublishDivisionTimetable,
     seedDepartmentDemoData
   } = useData();
 
   const [seedingDemo, setSeedingDemo] = useState(false);
   const [seedMessage, setSeedMessage] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'divisions' | 'allocations' | 'timetable' | 'faculty' | 'attendance'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'divisions' | 'subjects' | 'allocations' | 'timetable' | 'faculty' | 'attendance'>('overview');
 
   // Determine which department this admin/HOD oversees
   // Default to currentUser's department, or if Admin, first available department
@@ -210,6 +239,54 @@ export const DepartmentAdminDashboard: React.FC = () => {
   // Timetable State
   const [selectedTimetableDay, setSelectedTimetableDay] = useState<DayOfWeek>('Monday');
   const [timetableDivFilter, setTimetableDivFilter] = useState<string>('ALL');
+
+  // Faculty Excel Import + Credentials Export State
+  const [isFacExcelOpen, setIsFacExcelOpen] = useState(false);
+  const [facExcelFileName, setFacExcelFileName] = useState('');
+  const [parsedFacRows, setParsedFacRows] = useState<
+    Array<{ fullName: string; email: string; designation?: string; password?: string }>
+  >([]);
+  const [facExcelError, setFacExcelError] = useState<string | null>(null);
+  const [isImportingFac, setIsImportingFac] = useState(false);
+  const [facImportProgress, setFacImportProgress] = useState<{ done: number; total: number } | null>(null);
+  const [facImportResult, setFacImportResult] = useState<{
+    importedCount: number;
+    updatedCount: number;
+    credentials: Array<{
+      fullName: string;
+      username: string;
+      email: string;
+      password: string;
+      department: string;
+      status: 'Created' | 'Updated';
+    }>;
+    errors: Array<{ fullName: string; email: string; reason: string }>;
+    message: string;
+  } | null>(null);
+
+  // Year & Semester Subject Curriculum State
+  const [subjectYearTab, setSubjectYearTab] = useState<YearOfStudy>('Third Year');
+  const [subjectSemFilter, setSubjectSemFilter] = useState<string>('Semester 5');
+  const [newSubCode, setNewSubCode] = useState('');
+  const [newSubName, setNewSubName] = useState('');
+  const [newSubSemester, setNewSubSemester] = useState('Semester 5');
+  const [subSubmitting, setSubSubmitting] = useState(false);
+  const [subNotice, setSubNotice] = useState<string | null>(null);
+
+  // Interactive Division Timetable Builder State
+  const [builderDivId, setBuilderDivId] = useState<string>('');
+  const [builderSemFilter, setBuilderSemFilter] = useState<string>('ALL');
+  const [slotCourseId, setSlotCourseId] = useState<string>('');
+  const [slotTeacherId, setSlotTeacherId] = useState<string>('');
+  const [slotDay, setSlotDay] = useState<DayOfWeek>('Monday');
+  const [slotStartTime, setSlotStartTime] = useState<string>('09:00');
+  const [slotEndTime, setSlotEndTime] = useState<string>('10:00');
+  const [slotSessionType, setSlotSessionType] = useState<'lecture' | 'practical'>('lecture');
+  const [slotBatch, setSlotBatch] = useState<string>('All');
+  const [slotRoom, setSlotRoom] = useState<string>('Hall 301');
+  const [draftSlots, setDraftSlots] = useState<TimetableSlot[]>([]);
+  const [builderNotice, setBuilderNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [publishingTimetable, setPublishingTimetable] = useState(false);
 
   // Handle Division Save
   const handleOpenNewDivision = () => {
@@ -457,6 +534,449 @@ export const DepartmentAdminDashboard: React.FC = () => {
     });
   }, [timetable, selectedTimetableDay, timetableDivFilter, deptDivisions, activeDept]);
 
+  // --- YEAR & SEMESTER SUBJECTS HELPERS ---
+  const yearSubjectsList = useMemo(() => {
+    return deptCourses.filter(c => {
+      const matchesYear = c.yearOfStudy === subjectYearTab;
+      const matchesSem = subjectSemFilter === 'ALL' || c.semester === subjectSemFilter;
+      return matchesYear && matchesSem;
+    });
+  }, [deptCourses, subjectYearTab, subjectSemFilter]);
+
+  useEffect(() => {
+    const sems = YEAR_SEMESTER_MAP[subjectYearTab] || ['Semester 1', 'Semester 2'];
+    setSubjectSemFilter(sems[0]);
+    setNewSubSemester(sems[0]);
+  }, [subjectYearTab]);
+
+  const handleAddYearSubject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newSubCode.trim() || !newSubName.trim()) return;
+    setSubSubmitting(true);
+    setSubNotice(null);
+    try {
+      const created = await bulkAddCoursesForYear({
+        departmentId: activeDept.id,
+        yearOfStudy: subjectYearTab,
+        semester: newSubSemester,
+        academicYear: currentOrg?.currentAcademicYear || '2026-27',
+        items: [{ courseCode: newSubCode, courseName: newSubName }]
+      });
+      if (created.length === 0) {
+        setSubNotice(`Subject code "${newSubCode.trim().toUpperCase()}" already exists for ${subjectYearTab}.`);
+      } else {
+        setSubNotice(`Added ${created[0].courseCode} — ${created[0].courseName} to ${subjectYearTab} (${newSubSemester}).`);
+        setNewSubCode('');
+        setNewSubName('');
+      }
+    } finally {
+      setSubSubmitting(false);
+    }
+  };
+
+  const handleImportSubjectsExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSubNotice(null);
+    try {
+      const buffer = await file.arrayBuffer();
+      const wb = XLSX.read(buffer, { type: 'array' });
+      const sheet = wb.Sheets[wb.SheetNames[0]];
+      const rows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, { defval: '' });
+      const items: Array<{ courseCode: string; courseName: string }> = [];
+      for (const r of rows) {
+        let code = '';
+        let name = '';
+        for (const [k, v] of Object.entries(r)) {
+          const norm = k.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+          if (['code', 'coursecode', 'subjectcode', 'subcode'].includes(norm)) code = String(v).trim();
+          if (['name', 'subject', 'subjectname', 'coursename', 'title'].includes(norm)) name = String(v).trim();
+        }
+        if (code && name) items.push({ courseCode: code, courseName: name });
+      }
+      if (items.length === 0) {
+        setSubNotice('Could not detect "Code" and "Subject Name" columns in the uploaded spreadsheet.');
+        return;
+      }
+      const added = await bulkAddCoursesForYear({
+        departmentId: activeDept.id,
+        yearOfStudy: subjectYearTab,
+        semester: newSubSemester,
+        academicYear: currentOrg?.currentAcademicYear || '2026-27',
+        items
+      });
+      setSubNotice(`Imported ${added.length} subject(s) into ${subjectYearTab} (${newSubSemester}).`);
+    } catch (err: any) {
+      setSubNotice(err?.message || 'Failed to parse subjects Excel file.');
+    }
+  };
+
+  // --- FACULTY EXCEL IMPORT & CREDENTIAL EXPORT ---
+  const handleOpenFacExcel = () => {
+    setFacExcelFileName('');
+    setParsedFacRows([]);
+    setFacExcelError(null);
+    setFacImportProgress(null);
+    setFacImportResult(null);
+    setIsFacExcelOpen(true);
+  };
+
+  const handleDownloadSampleFacExcel = () => {
+    const sample = [
+      { Name: 'Prof. Aarav Deshmukh', Email: 'aarav.deshmukh@college.edu' },
+      { Name: 'Dr. Sneha Kulkarni', Email: 'sneha.kulkarni@college.edu' },
+      { Name: 'Prof. Rohan Patil', Email: 'rohan.patil@college.edu' }
+    ];
+    const ws = XLSX.utils.json_to_sheet(sample);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Faculty');
+    XLSX.writeFile(wb, `${activeDept.code || 'DEPT'}_faculty_import_template.xlsx`);
+  };
+
+  const handleFacExcelChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    setFacExcelError(null);
+    setFacImportResult(null);
+    setParsedFacRows([]);
+    if (!file) return;
+    setFacExcelFileName(file.name);
+
+    try {
+      const buffer = await file.arrayBuffer();
+      const wb = XLSX.read(buffer, { type: 'array' });
+      const sheet = wb.Sheets[wb.SheetNames[0]];
+      const rows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, { defval: '' });
+      if (rows.length === 0) {
+        setFacExcelError('The uploaded file is empty.');
+        return;
+      }
+
+      const pick = (row: Record<string, any>, keys: string[]) => {
+        for (const [k, v] of Object.entries(row)) {
+          const norm = k.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+          if (keys.includes(norm)) return String(v ?? '').trim();
+        }
+        return '';
+      };
+
+      const extracted: Array<{ fullName: string; email: string; designation?: string; password?: string }> = [];
+      const seenEmails = new Set<string>();
+      for (const r of rows) {
+        const fullName = pick(r, ['name', 'fullname', 'facultyname', 'teachername', 'professorname']);
+        const email = pick(r, ['email', 'emailid', 'mail', 'officialemail', 'collegeemail']).toLowerCase();
+        const designation = pick(r, ['designation', 'role', 'post']);
+        const password = pick(r, ['password', 'pass']);
+        if (!fullName && !email) continue;
+        if (email && seenEmails.has(email)) continue;
+        if (email) seenEmails.add(email);
+        extracted.push({ fullName, email, designation: designation || undefined, password: password || undefined });
+      }
+
+      if (extracted.length === 0) {
+        setFacExcelError('Could not find "Name" and "Email" columns. Ensure your header row has Name and Email.');
+        return;
+      }
+      setParsedFacRows(extracted);
+    } catch (err: any) {
+      setFacExcelError(err?.message || 'Failed to parse Excel file.');
+    }
+  };
+
+  const handleConfirmFacExcelImport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (parsedFacRows.length === 0) return;
+    setIsImportingFac(true);
+    setFacExcelError(null);
+    setFacImportResult(null);
+    setFacImportProgress({ done: 0, total: parsedFacRows.length });
+
+    try {
+      const res = await bulkImportFacultyWithAuthToDepartment(
+        activeDept.id,
+        parsedFacRows,
+        (done, total) => setFacImportProgress({ done, total })
+      );
+      setFacImportResult(res);
+    } catch (err: any) {
+      setFacExcelError(err?.message || 'Failed to import faculty accounts.');
+    } finally {
+      setIsImportingFac(false);
+    }
+  };
+
+  const handleExportCredentialsExcel = () => {
+    if (!facImportResult || facImportResult.credentials.length === 0) return;
+    const rows = facImportResult.credentials.map((c, idx) => ({
+      'Sr No': idx + 1,
+      'Faculty Name': c.fullName,
+      Department: c.department,
+      'Username (Faculty ID)': c.username,
+      Email: c.email,
+      Password: c.password,
+      Status: c.status
+    }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Faculty Credentials');
+    XLSX.writeFile(wb, `${activeDept.code || 'DEPT'}_faculty_login_credentials.xlsx`);
+  };
+
+  const handleExportDirectoryExcel = () => {
+    const rows = deptFaculty.map((f, idx) => ({
+      'Sr No': idx + 1,
+      'Faculty Name': f.fullName,
+      'Username (Faculty ID)': f.facultyId || '-',
+      Email: f.email,
+      Department: f.department || activeDept.name,
+      Role: f.isHOD ? 'HOD' : f.isClassTeacher ? `Class Teacher (${f.divisionName || ''})` : 'Faculty'
+    }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Faculty Directory');
+    XLSX.writeFile(wb, `${activeDept.code || 'DEPT'}_faculty_directory.xlsx`);
+  };
+
+  // --- INTERACTIVE DIVISION TIMETABLE BUILDER ---
+  useEffect(() => {
+    if (deptDivisions.length === 0) {
+      setBuilderDivId('');
+      return;
+    }
+    if (!deptDivisions.some(d => d.id === builderDivId)) {
+      setBuilderDivId(deptDivisions[0].id);
+    }
+  }, [deptDivisions, builderDivId]);
+
+  const builderDivision = useMemo(
+    () => deptDivisions.find(d => d.id === builderDivId) || deptDivisions[0],
+    [deptDivisions, builderDivId]
+  );
+
+  // Sync draft slots whenever selected division or published timetable changes
+  useEffect(() => {
+    if (!builderDivision) {
+      setDraftSlots([]);
+      return;
+    }
+    const existing = timetable.filter(t => t.divisionId === builderDivision.id);
+    setDraftSlots(existing);
+    setSlotRoom(builderDivision.roomNumber || 'Hall 301');
+  }, [builderDivision?.id, timetable]);
+
+  // Show ONLY subjects configured for the selected Division's Academic Year (+ optional semester filter)
+  const builderYearCourses = useMemo(() => {
+    if (!builderDivision) return deptCourses;
+    return deptCourses.filter(c => {
+      const sameYear = !c.yearOfStudy || c.yearOfStudy === builderDivision.yearOfStudy;
+      const sameSem = builderSemFilter === 'ALL' || !c.semester || c.semester === builderSemFilter;
+      return sameYear && sameSem;
+    });
+  }, [deptCourses, builderDivision, builderSemFilter]);
+
+  useEffect(() => {
+    if (builderYearCourses.length > 0 && !builderYearCourses.some(c => c.id === slotCourseId)) {
+      setSlotCourseId(builderYearCourses[0].id);
+    } else if (builderYearCourses.length === 0) {
+      setSlotCourseId('');
+    }
+  }, [builderYearCourses, slotCourseId]);
+
+  useEffect(() => {
+    if (deptFaculty.length > 0 && !deptFaculty.some(f => f.uid === slotTeacherId)) {
+      setSlotTeacherId(deptFaculty[0].uid);
+    }
+  }, [deptFaculty, slotTeacherId]);
+
+  const slotConflictWarning = useMemo(() => {
+    if (!builderDivision || !slotTeacherId) return null;
+    const overlaps = (aStart: string, aEnd: string, bStart: string, bEnd: string) =>
+      aStart < bEnd && bStart < aEnd;
+
+    // Check division conflict inside draftSlots
+    const divClash = draftSlots.find(
+      s =>
+        s.dayOfWeek === slotDay &&
+        overlaps(slotStartTime, slotEndTime, s.startTime, s.endTime) &&
+        (slotSessionType === 'lecture' || s.sessionType === 'lecture' || s.batch === slotBatch)
+    );
+    if (divClash) {
+      return `Division clash: ${builderDivision.name} already has ${divClash.courseCode} (${divClash.startTime}–${divClash.endTime}) on ${slotDay}.`;
+    }
+
+    // Check teacher conflict across ALL department divisions
+    const allOtherSlots = [
+      ...draftSlots,
+      ...timetable.filter(t => t.divisionId !== builderDivision.id)
+    ];
+    const teacherClash = allOtherSlots.find(
+      s =>
+        s.dayOfWeek === slotDay &&
+        s.teacherId === slotTeacherId &&
+        overlaps(slotStartTime, slotEndTime, s.startTime, s.endTime)
+    );
+    if (teacherClash) {
+      return `Teacher clash: ${teacherClash.teacherName} is already teaching ${teacherClash.courseCode} in ${teacherClash.divisionName} at ${teacherClash.startTime}–${teacherClash.endTime}.`;
+    }
+    return null;
+  }, [builderDivision, slotTeacherId, slotDay, slotStartTime, slotEndTime, slotSessionType, slotBatch, draftSlots, timetable]);
+
+  const handleAddDraftSlot = (e: React.FormEvent) => {
+    e.preventDefault();
+    setBuilderNotice(null);
+    if (!builderDivision) {
+      setBuilderNotice({ type: 'error', text: 'Create a division first before adding timetable slots.' });
+      return;
+    }
+    const course = builderYearCourses.find(c => c.id === slotCourseId);
+    const teacher = deptFaculty.find(f => f.uid === slotTeacherId);
+    if (!course || !teacher) {
+      setBuilderNotice({ type: 'error', text: 'Please select a Year Subject and Teacher.' });
+      return;
+    }
+    if (slotStartTime >= slotEndTime) {
+      setBuilderNotice({ type: 'error', text: 'End time must be after start time.' });
+      return;
+    }
+    if (slotConflictWarning) {
+      setBuilderNotice({ type: 'error', text: slotConflictWarning });
+      return;
+    }
+
+    const newSlot: TimetableSlot = {
+      id: `slot_${builderDivision.id}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      organizationId: builderDivision.organizationId || currentUser?.organizationId,
+      organizationCode: builderDivision.organizationCode || deptOrgCode,
+      courseId: course.id,
+      courseCode: course.courseCode,
+      courseName: course.courseName,
+      teacherId: teacher.uid,
+      teacherName: teacher.fullName,
+      department: activeDept.name,
+      yearOfStudy: builderDivision.yearOfStudy,
+      divisionId: builderDivision.id,
+      divisionName: builderDivision.name,
+      batch: slotSessionType === 'practical' ? slotBatch : 'All',
+      sessionType: slotSessionType,
+      dayOfWeek: slotDay,
+      startTime: slotStartTime,
+      endTime: slotEndTime,
+      room: slotRoom.trim() || builderDivision.roomNumber || 'Hall 301',
+      status: 'published'
+    };
+
+    setDraftSlots(prev => [...prev, newSlot]);
+    setBuilderNotice({
+      type: 'success',
+      text: `Added ${course.courseCode} (${teacher.fullName}) to ${slotDay} ${slotStartTime}–${slotEndTime}. Click "Save & Publish Timetable" when ready.`
+    });
+  };
+
+  const handleAutoFillDivisionTimetable = () => {
+    if (!builderDivision) return;
+    if (builderYearCourses.length === 0) {
+      setBuilderNotice({
+        type: 'error',
+        text: `No subjects configured for ${builderDivision.yearOfStudy}. Add subjects in the "Year Subjects" tab first.`
+      });
+      return;
+    }
+    if (deptFaculty.length === 0) {
+      setBuilderNotice({ type: 'error', text: 'No faculty in department. Import or add faculty first.' });
+      return;
+    }
+
+    const days: DayOfWeek[] = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+    const periods = STANDARD_PERIODS.slice(0, 5); // 5 clean daily periods
+    const otherDivSlots = timetable.filter(t => t.divisionId !== builderDivision.id);
+    const overlaps = (aStart: string, aEnd: string, bStart: string, bEnd: string) =>
+      aStart < bEnd && bStart < aEnd;
+
+    const generated: TimetableSlot[] = [];
+    // Track teacher assignment per course (prefer existing allocation if HOD assigned one, else round-robin)
+    const courseTeacherMap = new Map<string, any>();
+    builderYearCourses.forEach((c, idx) => {
+      const existingAlloc = deptAllocations.find(
+        a => a.divisionId === builderDivision.id && a.courseId === c.id
+      );
+      const matchedTeacher =
+        (existingAlloc && deptFaculty.find(f => f.uid === existingAlloc.teacherId)) ||
+        deptFaculty[idx % deptFaculty.length];
+      courseTeacherMap.set(c.id, matchedTeacher);
+    });
+
+    // Place 3 weekly lectures per subject across days/periods with zero conflicts
+    for (let round = 0; round < 3; round++) {
+      for (const course of builderYearCourses) {
+        const teacher = courseTeacherMap.get(course.id);
+        let placed = false;
+        for (const day of days) {
+          if (placed) break;
+          // Spread across different days where possible
+          if (generated.some(g => g.dayOfWeek === day && g.courseId === course.id)) continue;
+          for (const p of periods) {
+            const divBusy = generated.some(
+              g => g.dayOfWeek === day && overlaps(p.start, p.end, g.startTime, g.endTime)
+            );
+            const teacherBusy = [...generated, ...otherDivSlots].some(
+              g =>
+                g.dayOfWeek === day &&
+                g.teacherId === teacher.uid &&
+                overlaps(p.start, p.end, g.startTime, g.endTime)
+            );
+            if (!divBusy && !teacherBusy) {
+              generated.push({
+                id: `slot_auto_${builderDivision.id}_${course.id}_${day}_${p.start}`,
+                organizationId: builderDivision.organizationId || currentUser?.organizationId,
+                organizationCode: builderDivision.organizationCode || deptOrgCode,
+                courseId: course.id,
+                courseCode: course.courseCode,
+                courseName: course.courseName,
+                teacherId: teacher.uid,
+                teacherName: teacher.fullName,
+                department: activeDept.name,
+                yearOfStudy: builderDivision.yearOfStudy,
+                divisionId: builderDivision.id,
+                divisionName: builderDivision.name,
+                batch: 'All',
+                sessionType: 'lecture',
+                dayOfWeek: day,
+                startTime: p.start,
+                endTime: p.end,
+                room: builderDivision.roomNumber || 'Hall 301',
+                status: 'published'
+              });
+              placed = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    setDraftSlots(generated);
+    setBuilderNotice({
+      type: 'success',
+      text: `Auto-generated ${generated.length} conflict-free weekly lecture slots for ${builderDivision.yearOfStudy} (${builderDivision.name}). Click "Save & Publish Timetable" to assign to teachers.`
+    });
+  };
+
+  const handlePublishBuilderTimetable = async () => {
+    if (!builderDivision) return;
+    setPublishingTimetable(true);
+    setBuilderNotice(null);
+    try {
+      const res = await saveAndPublishDivisionTimetable(builderDivision.id, draftSlots);
+      setBuilderNotice({
+        type: 'success',
+        text: `Published ${draftSlots.length} slot(s) for ${builderDivision.yearOfStudy} — ${builderDivision.name}. ${res.syncedAllocationsCount} teacher subject authorization(s) & attendance slots synced automatically!`
+      });
+    } catch (err: any) {
+      setBuilderNotice({ type: 'error', text: err?.message || 'Failed to publish timetable.' });
+    } finally {
+      setPublishingTimetable(false);
+    }
+  };
+
   // Defaulter students (< 75% attendance)
   const deptDefaulters = useMemo(() => {
     const studentAttendanceMap = new Map<string, { present: number; total: number; student: any }>();
@@ -588,6 +1108,19 @@ export const DepartmentAdminDashboard: React.FC = () => {
         >
           <Layers className="h-3.5 w-3.5" />
           <span>Divisions & Classes ({deptDivisions.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('subjects')}
+          className={`pb-3 transition-colors shrink-0 flex items-center gap-1.5 ${
+            activeTab === 'subjects' 
+              ? 'border-b-2 border-primary text-navy-900 font-bold' 
+              : 'text-navy-500 hover:text-navy-900'
+          }`}
+        >
+          <BookOpen className="h-3.5 w-3.5" />
+          <span>Year Subjects ({deptCourses.length})</span>
         </button>
 
         <button
@@ -1198,29 +1731,506 @@ export const DepartmentAdminDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 4: DEPARTMENT TIMETABLE */}
-      {activeTab === 'timetable' && (
+      {/* TAB 2B: YEAR & SEMESTER SUBJECT CATALOG */}
+      {activeTab === 'subjects' && (
         <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-surface border border-warm-300 shadow-subtle">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-5 rounded-xl bg-surface border border-warm-300 shadow-subtle">
             <div>
-              <h3 className="text-sm font-bold text-navy-900">
-                Department Timetable & Schedules
+              <span className="text-[11px] font-mono uppercase tracking-wider text-primary font-semibold">
+                CURRICULUM MASTER &bull; YEAR &amp; SEMESTER SUBJECTS
+              </span>
+              <h3 className="text-base font-bold text-navy-900 mt-1">
+                Configure Subject List for Each Academic Year
               </h3>
-              <p className="text-xs text-navy-500 mt-0.5">
-                Review weekly lectures and practicals across {activeDept.name} divisions.
+              <p className="text-xs text-navy-600 mt-0.5 max-w-2xl">
+                Add subjects per Academic Year &amp; Semester. When creating a division&apos;s timetable, only the subjects belonging to that division&apos;s year will appear for teacher assignment.
               </p>
             </div>
-
-            <NavLink
-              to="/teacher/timetable"
-              className="px-3.5 py-2 rounded-lg bg-navy-900 hover:bg-navy-800 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-subtle self-start sm:self-auto"
-            >
-              <Calendar className="h-4 w-4 text-primary" />
-              <span>Open Intelligent Timetable Hub</span>
-            </NavLink>
+            <label className="px-3.5 py-2 rounded-lg border border-primary text-primary hover:bg-primary/5 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer self-start md:self-auto shrink-0">
+              <Upload className="h-3.5 w-3.5" />
+              <span>Import Subjects Excel</span>
+              <input
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={handleImportSubjectsExcel}
+                className="hidden"
+              />
+            </label>
           </div>
 
-          {/* Day & Division Filters */}
+          {/* Year Selector Pills + Semester Filter */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-surface border border-warm-300 shadow-subtle">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {ALL_YEARS.map(yr => (
+                <button
+                  key={yr}
+                  type="button"
+                  onClick={() => setSubjectYearTab(yr)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    subjectYearTab === yr
+                      ? 'bg-navy-900 text-white'
+                      : 'bg-warm-100 text-navy-700 hover:bg-warm-200'
+                  }`}
+                >
+                  {yr} ({deptCourses.filter(c => c.yearOfStudy === yr).length})
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-mono text-navy-500">Semester:</span>
+              <select
+                value={subjectSemFilter}
+                onChange={e => setSubjectSemFilter(e.target.value)}
+                className="px-3 py-1.5 rounded-lg border border-warm-300 text-xs bg-white text-navy-900 font-medium"
+              >
+                <option value="ALL">All Semesters ({subjectYearTab})</option>
+                {(YEAR_SEMESTER_MAP[subjectYearTab] || []).map(sem => (
+                  <option key={sem} value={sem}>{sem}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {subNotice && (
+            <div className="p-3 rounded-lg bg-teal-50 border border-teal-200 text-xs text-teal-900 flex items-center justify-between">
+              <span className="font-medium">{subNotice}</span>
+              <button type="button" onClick={() => setSubNotice(null)} className="text-[11px] underline">
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {/* Add Subject Inline Form */}
+          <form
+            onSubmit={handleAddYearSubject}
+            className="p-4 rounded-xl bg-surface border border-warm-300 shadow-subtle grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
+          >
+            <div className="sm:col-span-2">
+              <label className="text-[11px] font-semibold text-navy-700 block mb-1">Subject Code *</label>
+              <input
+                type="text"
+                required
+                placeholder="e.g. CS301"
+                value={newSubCode}
+                onChange={e => setNewSubCode(e.target.value.toUpperCase())}
+                className="w-full px-3 py-2 rounded-lg border border-warm-300 text-xs font-mono uppercase bg-white"
+              />
+            </div>
+            <div className="sm:col-span-5">
+              <label className="text-[11px] font-semibold text-navy-700 block mb-1">Subject Name *</label>
+              <input
+                type="text"
+                required
+                placeholder="e.g. Database Management Systems"
+                value={newSubName}
+                onChange={e => setNewSubName(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-warm-300 text-xs bg-white"
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <label className="text-[11px] font-semibold text-navy-700 block mb-1">Semester *</label>
+              <select
+                value={newSubSemester}
+                onChange={e => setNewSubSemester(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-warm-300 text-xs bg-white text-navy-900"
+              >
+                {(YEAR_SEMESTER_MAP[subjectYearTab] || ['Semester 1', 'Semester 2']).map(sem => (
+                  <option key={sem} value={sem}>{sem}</option>
+                ))}
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <button
+                type="submit"
+                disabled={subSubmitting}
+                className="w-full px-3 py-2 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{subSubmitting ? 'Adding...' : 'Add Subject'}</span>
+              </button>
+            </div>
+          </form>
+
+          {/* Subjects Table */}
+          <div className="bg-surface rounded-xl border border-warm-300 shadow-subtle overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-warm-100 border-b border-warm-300 font-mono text-[11px] text-navy-700 uppercase">
+                <tr>
+                  <th className="px-4 py-3">Subject Code</th>
+                  <th className="px-4 py-3">Subject Name</th>
+                  <th className="px-4 py-3">Academic Year</th>
+                  <th className="px-4 py-3">Semester</th>
+                  <th className="px-4 py-3 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-warm-200">
+                {yearSubjectsList.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-8 text-center text-navy-500">
+                      No subjects added for {subjectYearTab} ({subjectSemFilter === 'ALL' ? 'Any Semester' : subjectSemFilter}) yet. Use the form above to add subjects.
+                    </td>
+                  </tr>
+                ) : (
+                  yearSubjectsList.map(c => (
+                    <tr key={c.id} className="hover:bg-warm-50/60">
+                      <td className="px-4 py-3 font-mono font-bold text-primary">{c.courseCode}</td>
+                      <td className="px-4 py-3 font-semibold text-navy-900">{c.courseName}</td>
+                      <td className="px-4 py-3 text-navy-700">{c.yearOfStudy}</td>
+                      <td className="px-4 py-3 font-mono text-navy-600">{c.semester}</td>
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => deleteCourse(c.id)}
+                          className="px-2 py-1 rounded text-red-600 hover:bg-red-50 text-xs font-semibold inline-flex items-center gap-1"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Remove</span>
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: DEPARTMENT TIMETABLE (BUILDER + SCHEDULE VIEWER) */}
+      {activeTab === 'timetable' && (
+        <div className="space-y-5">
+          {/* Interactive Division Timetable Builder */}
+          <div className="p-5 rounded-xl bg-surface border border-warm-300 shadow-subtle space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-warm-200 pb-4">
+              <div>
+                <span className="text-[11px] font-mono uppercase tracking-wider text-primary font-semibold">
+                  DIVISION TIMETABLE CREATOR &bull; AUTO TEACHER SYNC
+                </span>
+                <h3 className="text-base font-bold text-navy-900 mt-0.5">
+                  Build Class Timetable &amp; Auto-Assign Attendance Slots
+                </h3>
+                <p className="text-xs text-navy-600 mt-0.5">
+                  Select a Division to view subjects defined for its Academic Year, assign teachers &amp; periods, and publish directly to Teacher Dashboards.
+                </p>
+              </div>
+              <NavLink
+                to="/teacher/timetable"
+                className="px-3.5 py-2 rounded-lg bg-navy-900 hover:bg-navy-800 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-subtle self-start md:self-auto shrink-0"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-primary" />
+                <span>AI / OR-Tools CP-SAT Hub</span>
+              </NavLink>
+            </div>
+
+            {deptDivisions.length === 0 ? (
+              <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between">
+                <span>Create at least one Division in &quot;Divisions &amp; Classes&quot; first.</span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('divisions')}
+                  className="px-3 py-1 rounded bg-amber-900 text-white font-semibold"
+                >
+                  Create Division
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-end">
+                  <div>
+                    <label className="text-[11px] font-semibold text-navy-700 block mb-1">
+                      Target Division &amp; Year
+                    </label>
+                    <select
+                      value={builderDivId}
+                      onChange={e => setBuilderDivId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-warm-300 text-xs bg-white font-semibold text-navy-900"
+                    >
+                      {deptDivisions.map(d => (
+                        <option key={d.id} value={d.id}>
+                          {d.yearOfStudy} — {d.name} ({d.divisionCode})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-semibold text-navy-700 block mb-1">
+                      Filter Year Subjects by Semester
+                    </label>
+                    <select
+                      value={builderSemFilter}
+                      onChange={e => setBuilderSemFilter(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-warm-300 text-xs bg-white text-navy-900"
+                    >
+                      <option value="ALL">All Semesters ({builderDivision?.yearOfStudy})</option>
+                      {(builderDivision ? YEAR_SEMESTER_MAP[builderDivision.yearOfStudy] : []).map(sem => (
+                        <option key={sem} value={sem}>{sem}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleAutoFillDivisionTimetable}
+                      className="flex-1 px-3 py-2 rounded-lg border border-primary text-primary hover:bg-primary/5 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>Auto-Fill Schedule</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={publishingTimetable}
+                      onClick={handlePublishBuilderTimetable}
+                      className="flex-1 px-3.5 py-2 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-bold shadow-subtle inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>{publishingTimetable ? 'Publishing...' : 'Save & Publish Timetable'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {builderNotice && (
+                  <div
+                    className={`p-3 rounded-lg text-xs border flex items-center justify-between gap-2 ${
+                      builderNotice.type === 'success'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        : 'bg-red-50 border-red-200 text-red-800'
+                    }`}
+                  >
+                    <span className="font-medium">{builderNotice.text}</span>
+                    <button type="button" onClick={() => setBuilderNotice(null)} className="text-[11px] underline shrink-0">
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+
+                {builderYearCourses.length === 0 ? (
+                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between">
+                    <span>
+                      No subjects found for <strong>{builderDivision?.yearOfStudy}</strong>. Add year subjects first so you can assign them here.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (builderDivision) setSubjectYearTab(builderDivision.yearOfStudy);
+                        setActiveTab('subjects');
+                      }}
+                      className="px-3 py-1 rounded bg-amber-900 text-white font-semibold shrink-0"
+                    >
+                      Add {builderDivision?.yearOfStudy} Subjects
+                    </button>
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={handleAddDraftSlot}
+                    className="p-3.5 rounded-lg bg-warm-50 border border-warm-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end"
+                  >
+                    <div className="lg:col-span-3">
+                      <label className="text-[10px] font-mono uppercase text-navy-600 block mb-1">
+                        Subject ({builderDivision?.yearOfStudy})
+                      </label>
+                      <select
+                        value={slotCourseId}
+                        onChange={e => setSlotCourseId(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded border border-warm-300 text-xs bg-white text-navy-900"
+                      >
+                        {builderYearCourses.map(c => (
+                          <option key={c.id} value={c.id}>
+                            {c.courseCode} — {c.courseName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="lg:col-span-3">
+                      <label className="text-[10px] font-mono uppercase text-navy-600 block mb-1">
+                        Assign Teacher
+                      </label>
+                      <select
+                        value={slotTeacherId}
+                        onChange={e => setSlotTeacherId(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded border border-warm-300 text-xs bg-white text-navy-900"
+                      >
+                        {deptFaculty.map(f => (
+                          <option key={f.uid} value={f.uid}>
+                            {f.fullName} ({f.facultyId || f.email})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="lg:col-span-2">
+                      <label className="text-[10px] font-mono uppercase text-navy-600 block mb-1">Day</label>
+                      <select
+                        value={slotDay}
+                        onChange={e => setSlotDay(e.target.value as DayOfWeek)}
+                        className="w-full px-2.5 py-1.5 rounded border border-warm-300 text-xs bg-white text-navy-900"
+                      >
+                        {(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as DayOfWeek[]).map(d => (
+                          <option key={d} value={d}>{d}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="lg:col-span-2">
+                      <label className="text-[10px] font-mono uppercase text-navy-600 block mb-1">Period Preset</label>
+                      <select
+                        value={`${slotStartTime}-${slotEndTime}`}
+                        onChange={e => {
+                          const [s, en] = e.target.value.split('-');
+                          if (s && en) {
+                            setSlotStartTime(s);
+                            setSlotEndTime(en);
+                          }
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded border border-warm-300 text-xs font-mono bg-white text-navy-900"
+                      >
+                        {STANDARD_PERIODS.map(p => (
+                          <option key={p.label} value={`${p.start}-${p.end}`}>{p.label}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="lg:col-span-2">
+                      <button
+                        type="submit"
+                        disabled={Boolean(slotConflictWarning)}
+                        className="w-full px-3 py-1.5 rounded bg-navy-900 hover:bg-navy-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1 disabled:opacity-40"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Add Slot</span>
+                      </button>
+                    </div>
+
+                    <div className="sm:col-span-2 lg:col-span-12 flex flex-wrap items-center gap-3 pt-1 text-[11px]">
+                      <label className="inline-flex items-center gap-1.5 text-navy-700">
+                        <span>Start:</span>
+                        <input
+                          type="time"
+                          value={slotStartTime}
+                          onChange={e => setSlotStartTime(e.target.value)}
+                          className="px-2 py-1 rounded border border-warm-300 bg-white font-mono text-[11px]"
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 text-navy-700">
+                        <span>End:</span>
+                        <input
+                          type="time"
+                          value={slotEndTime}
+                          onChange={e => setSlotEndTime(e.target.value)}
+                          className="px-2 py-1 rounded border border-warm-300 bg-white font-mono text-[11px]"
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 text-navy-700">
+                        <span>Type:</span>
+                        <select
+                          value={slotSessionType}
+                          onChange={e => setSlotSessionType(e.target.value as 'lecture' | 'practical')}
+                          className="px-2 py-1 rounded border border-warm-300 bg-white text-[11px]"
+                        >
+                          <option value="lecture">Lecture</option>
+                          <option value="practical">Practical</option>
+                        </select>
+                      </label>
+                      {slotSessionType === 'practical' && (
+                        <label className="inline-flex items-center gap-1.5 text-navy-700">
+                          <span>Batch:</span>
+                          <select
+                            value={slotBatch}
+                            onChange={e => setSlotBatch(e.target.value)}
+                            className="px-2 py-1 rounded border border-warm-300 bg-white text-[11px]"
+                          >
+                            <option value="Batch 1">Batch 1</option>
+                            <option value="Batch 2">Batch 2</option>
+                            <option value="Batch 3">Batch 3</option>
+                            <option value="All">All</option>
+                          </select>
+                        </label>
+                      )}
+                      <label className="inline-flex items-center gap-1.5 text-navy-700">
+                        <span>Room:</span>
+                        <input
+                          type="text"
+                          value={slotRoom}
+                          onChange={e => setSlotRoom(e.target.value)}
+                          className="px-2 py-1 w-28 rounded border border-warm-300 bg-white font-mono text-[11px]"
+                        />
+                      </label>
+                      {slotConflictWarning && (
+                        <span className="text-red-600 font-semibold flex items-center gap-1">
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                          <span>{slotConflictWarning}</span>
+                        </span>
+                      )}
+                    </div>
+                  </form>
+                )}
+
+                {/* Draft Slots List for Target Division */}
+                <div className="border border-warm-200 rounded-lg overflow-hidden">
+                  <div className="px-3.5 py-2 bg-warm-100 border-b border-warm-200 flex items-center justify-between text-[11px] font-semibold text-navy-800">
+                    <span>
+                      Scheduled Slots for {builderDivision?.yearOfStudy} — {builderDivision?.name} ({draftSlots.length})
+                    </span>
+                    <span className="font-mono text-navy-500">Click Save &amp; Publish above to apply</span>
+                  </div>
+                  <div className="overflow-x-auto max-h-64 overflow-y-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-warm-50 text-[10px] font-mono uppercase text-navy-500 sticky top-0">
+                        <tr>
+                          <th className="px-3 py-2">Day &amp; Time</th>
+                          <th className="px-3 py-2">Subject</th>
+                          <th className="px-3 py-2">Assigned Teacher</th>
+                          <th className="px-3 py-2">Type / Room</th>
+                          <th className="px-3 py-2 text-right">Remove</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-warm-200">
+                        {draftSlots.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="px-3 py-6 text-center text-navy-500">
+                              No slots scheduled for this division yet. Add slots above or click Auto-Fill Schedule.
+                            </td>
+                          </tr>
+                        ) : (
+                          [...draftSlots]
+                            .sort((a, b) => a.dayOfWeek.localeCompare(b.dayOfWeek) || a.startTime.localeCompare(b.startTime))
+                            .map(slot => (
+                              <tr key={slot.id} className="bg-white">
+                                <td className="px-3 py-2 font-mono font-semibold text-navy-900">
+                                  {slot.dayOfWeek} &bull; {slot.startTime}–{slot.endTime}
+                                </td>
+                                <td className="px-3 py-2">
+                                  <span className="font-mono font-bold text-primary mr-1.5">{slot.courseCode}</span>
+                                  <span className="text-navy-800">{slot.courseName}</span>
+                                </td>
+                                <td className="px-3 py-2 font-medium text-navy-900">{slot.teacherName}</td>
+                                <td className="px-3 py-2 font-mono text-[11px] text-navy-600">
+                                  {slot.sessionType} {slot.batch && slot.batch !== 'All' ? `(${slot.batch})` : ''} &bull; {slot.room}
+                                </td>
+                                <td className="px-3 py-2 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => setDraftSlots(prev => prev.filter(s => s.id !== slot.id))}
+                                    className="p-1 rounded text-red-600 hover:bg-red-50"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </td>
+                              </tr>
+                            ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Day & Division Filters for Published Viewer */}
           <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-surface border border-warm-300 shadow-subtle">
             {/* Day Selector */}
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1256,7 +2266,7 @@ export const DepartmentAdminDashboard: React.FC = () => {
             </div>
           </div>
 
-          {/* Slots Table */}
+          {/* Published Slots Table */}
           <div className="bg-surface rounded-xl border border-warm-300 shadow-subtle overflow-x-auto touch-scroll">
             <table className="w-full text-left text-xs min-w-[650px]">
               <thead className="bg-warm-100 border-b border-warm-300 font-mono text-[11px] text-navy-700 uppercase">
@@ -1272,7 +2282,7 @@ export const DepartmentAdminDashboard: React.FC = () => {
                 {deptTimetableSlots.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="px-4 py-8 text-center text-navy-500 font-mono">
-                      No timetable slots scheduled for {selectedTimetableDay}.
+                      No published timetable slots scheduled for {selectedTimetableDay}.
                     </td>
                   </tr>
                 ) : (
@@ -1314,10 +2324,26 @@ export const DepartmentAdminDashboard: React.FC = () => {
                 Department Faculty Directory ({deptFaculty.length})
               </h3>
               <p className="text-xs text-navy-500 mt-0.5">
-                All professors and instructors working under {activeDept.name}. Share Faculty Invite Code <strong className="font-mono text-primary">{facultyJoinCode}</strong> to add more instructors.
+                Import faculty directly from Excel (auto-generates Username, Password &amp; Auth account) or share Invite Code <strong className="font-mono text-primary">{facultyJoinCode}</strong>.
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleOpenFacExcel}
+                className="px-3 py-1.5 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-semibold flex items-center gap-1.5 shadow-subtle"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>Import Faculty Excel</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportDirectoryExcel}
+                className="px-2.5 py-1.5 rounded-lg bg-warm-100 hover:bg-warm-200 border border-warm-300 text-navy-800 text-xs font-semibold flex items-center gap-1"
+              >
+                <Download className="h-3.5 w-3.5 text-primary" />
+                <span>Export Directory</span>
+              </button>
               <button
                 type="button"
                 onClick={() => handleCopyInvite(facultyJoinCode)}
@@ -1332,7 +2358,7 @@ export const DepartmentAdminDashboard: React.FC = () => {
                 className="px-2.5 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 text-xs font-semibold flex items-center gap-1"
               >
                 {copiedInviteKey === `${window.location.origin}/login?join=${encodeURIComponent(facultyJoinCode)}` ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Link2 className="h-3.5 w-3.5" />}
-                <span>Faculty Invite Link</span>
+                <span>Invite Link</span>
               </button>
             </div>
           </div>
@@ -1803,6 +2829,203 @@ export const DepartmentAdminDashboard: React.FC = () => {
                 >
                   {allocSubmitting ? 'Saving...' : (editingAllocId ? 'Save Changes' : 'Confirm Assignment')}
                 </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 4: IMPORT FACULTY FROM EXCEL & EXPORT CREDENTIALS */}
+      {isFacExcelOpen && (
+        <div className="fixed inset-0 z-50 bg-navy-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface rounded-xl border border-warm-300 shadow-modal max-w-2xl w-full overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="px-6 py-4 border-b border-warm-200 flex items-center justify-between bg-warm-50 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <FileSpreadsheet className="h-5 w-5 text-primary" />
+                <div>
+                  <h3 className="text-sm font-bold text-navy-900">Import Department Faculty from Excel</h3>
+                  <p className="text-[11px] text-navy-600">
+                    Creates {activeDept.name} faculty logins with auto-generated Username &amp; Password + Export to Excel.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isImportingFac && setIsFacExcelOpen(false)}
+                className="p-1 rounded hover:bg-warm-100 text-navy-500"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmFacExcelImport} className="p-6 space-y-4 overflow-y-auto">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-lg bg-warm-50 border border-warm-200">
+                <div className="text-xs text-navy-700">
+                  <div className="font-semibold">Excel Columns: Name &amp; Email</div>
+                  <div className="text-[11px] text-navy-500">
+                    Upload <code className="font-mono">.xlsx</code>, <code className="font-mono">.xls</code>, or <code className="font-mono">.csv</code> with <code className="font-mono">Name</code> and <code className="font-mono">Email</code> columns.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDownloadSampleFacExcel}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-warm-300 bg-white hover:bg-warm-100 text-xs font-semibold text-navy-800 shrink-0"
+                >
+                  <Download className="h-3.5 w-3.5 text-primary" />
+                  <span>Sample Excel</span>
+                </button>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-navy-700 block mb-1">Upload Faculty Sheet *</label>
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={handleFacExcelChange}
+                  disabled={isImportingFac}
+                  className="w-full text-xs text-navy-700 file:mr-3 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-primary/10 file:text-primary hover:file:bg-primary/20 border border-warm-300 rounded-md p-1.5 bg-white"
+                />
+                {facExcelFileName && (
+                  <p className="text-[11px] text-navy-500 mt-1">
+                    Selected: <strong className="text-navy-800">{facExcelFileName}</strong> ({parsedFacRows.length} faculty detected)
+                  </p>
+                )}
+              </div>
+
+              {facExcelError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{facExcelError}</span>
+                </div>
+              )}
+
+              {/* Preview Table before import */}
+              {parsedFacRows.length > 0 && !facImportResult && (
+                <div className="border border-warm-200 rounded-lg overflow-hidden">
+                  <div className="px-3 py-2 bg-warm-100 border-b border-warm-200 flex items-center justify-between text-[11px] font-semibold text-navy-700">
+                    <span>Preview ({parsedFacRows.length} Faculty)</span>
+                    <span className="font-mono text-navy-500">Target Dept: {activeDept.code}</span>
+                  </div>
+                  <div className="max-h-48 overflow-y-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-warm-50 text-[10px] uppercase text-navy-500 sticky top-0">
+                        <tr>
+                          <th className="px-3 py-2">#</th>
+                          <th className="px-3 py-2">Faculty Name</th>
+                          <th className="px-3 py-2">Email</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-warm-200">
+                        {parsedFacRows.map((r, i) => (
+                          <tr key={i} className="bg-white">
+                            <td className="px-3 py-1.5 font-mono text-navy-400">{i + 1}</td>
+                            <td className="px-3 py-1.5 font-semibold text-navy-900">{r.fullName || '—'}</td>
+                            <td className="px-3 py-1.5 font-mono text-navy-600">{r.email || '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {facImportProgress && isImportingFac && (
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-[11px] font-medium text-navy-700">
+                    <span>Creating faculty accounts &amp; generating login credentials...</span>
+                    <span className="font-mono">{facImportProgress.done} / {facImportProgress.total}</span>
+                  </div>
+                  <div className="w-full h-2 bg-warm-200 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-primary transition-all duration-200"
+                      style={{
+                        width: `${Math.round((facImportProgress.done / Math.max(facImportProgress.total, 1)) * 100)}%`
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Generated Credentials Table + Export Button */}
+              {facImportResult && (
+                <div className="space-y-3">
+                  <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span className="font-semibold">{facImportResult.message}</span>
+                    {facImportResult.credentials.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleExportCredentialsExcel}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>Export Credentials (.xlsx)</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {facImportResult.credentials.length > 0 && (
+                    <div className="border border-warm-200 rounded-lg overflow-hidden">
+                      <div className="max-h-52 overflow-y-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-warm-100 text-[10px] font-mono uppercase text-navy-700 sticky top-0">
+                            <tr>
+                              <th className="px-3 py-2">Name</th>
+                              <th className="px-3 py-2">Username</th>
+                              <th className="px-3 py-2">Email</th>
+                              <th className="px-3 py-2">Password</th>
+                              <th className="px-3 py-2">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-warm-200">
+                            {facImportResult.credentials.map((c, idx) => (
+                              <tr key={idx} className="bg-white">
+                                <td className="px-3 py-1.5 font-semibold text-navy-900">{c.fullName}</td>
+                                <td className="px-3 py-1.5 font-mono text-primary font-bold">{c.username}</td>
+                                <td className="px-3 py-1.5 font-mono text-[11px] text-navy-600">{c.email}</td>
+                                <td className="px-3 py-1.5 font-mono font-bold text-navy-900">{c.password}</td>
+                                <td className="px-3 py-1.5">
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">
+                                    {c.status}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {facImportResult.errors.length > 0 && (
+                    <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-[11px] text-red-700 max-h-24 overflow-y-auto">
+                      {facImportResult.errors.map((er, i) => (
+                        <div key={i}>• {er.fullName} ({er.email}): {er.reason}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="pt-3 border-t border-warm-200 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isImportingFac}
+                  onClick={() => setIsFacExcelOpen(false)}
+                  className="px-4 py-2 border border-warm-300 rounded-lg text-xs font-semibold text-navy-700 hover:bg-warm-100"
+                >
+                  {facImportResult ? 'Close' : 'Cancel'}
+                </button>
+                {!facImportResult && (
+                  <button
+                    type="submit"
+                    disabled={isImportingFac || parsedFacRows.length === 0}
+                    className="px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-bold disabled:opacity-50"
+                  >
+                    {isImportingFac
+                      ? `Creating (${facImportProgress?.done || 0}/${facImportProgress?.total || 0})...`
+                      : `Create ${parsedFacRows.length || ''} Faculty Account(s)`}
+                  </button>
+                )}
               </div>
             </form>
           </div>

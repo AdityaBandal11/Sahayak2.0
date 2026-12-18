@@ -168,12 +168,14 @@ export const HomePage: React.FC = () => {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           {/* Logo & Academic Edition Badge */}
           <div className="flex items-center gap-3">
-            <Link to="/" className="flex items-center gap-2 group">
-              <div className="h-9 w-9 rounded-lg bg-navy-900 text-primary-light flex items-center justify-center font-mono font-bold text-sm shadow-subtle group-hover:bg-navy-800 transition-colors">
-                <ShieldCheck className="h-5 w-5 text-primary" />
-              </div>
+            <Link to="/" className="flex items-center gap-2.5 group">
+              <img
+                src="/sahayak-logo.jpg"
+                alt="Sahayak"
+                className="h-9 w-9 rounded-lg object-contain bg-white p-0.5 border border-warm-200 shadow-subtle"
+              />
               <div>
-                <span className="font-bold text-base tracking-tight text-navy-900">SMARTATTEND</span>
+                <span className="font-extrabold text-base tracking-tight text-navy-900">SAHAYAK</span>
                 <span className="hidden sm:inline-block ml-2 text-[10px] font-mono uppercase bg-warm-200 text-navy-600 px-1.5 py-0.5 rounded border border-warm-300 font-medium">
                   Anti-Proxy Runtime
                 </span>
@@ -1335,10 +1337,12 @@ export const HomePage: React.FC = () => {
       <footer className="bg-surface border-t border-warm-300 py-10 px-4 sm:px-6 lg:px-8 text-xs text-navy-600">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
-            <div className="h-6 w-6 rounded bg-navy-900 text-primary flex items-center justify-center">
-              <ShieldCheck className="h-4 w-4" />
-            </div>
-            <span className="font-bold text-navy-900">SMARTATTEND</span>
+            <img
+              src="/sahayak-logo.jpg"
+              alt="Sahayak"
+              className="h-7 w-7 rounded object-contain bg-white p-0.5 border border-warm-200"
+            />
+            <span className="font-extrabold text-navy-900">SAHAYAK</span>
             <span className="text-warm-400">/</span>
             <span className="text-navy-500 font-mono text-[11px]">Sahayak Academic Project Platform</span>
           </div>

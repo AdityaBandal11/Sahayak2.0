@@ -149,8 +149,12 @@ export const Layout: React.FC = () => {
               <Menu className="h-5 w-5" />
             </button>
             <div className="flex items-center gap-1.5 sm:gap-2 text-xs text-navy-600 font-mono truncate">
-              <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
-              <span className="font-semibold tracking-wider text-[11px] sm:text-xs text-navy-900">SMARTATTEND</span>
+              <img
+                src="/sahayak-logo.jpg"
+                alt="Sahayak"
+                className="h-6 w-6 rounded object-contain bg-white p-0.5 border border-warm-200 shrink-0"
+              />
+              <span className="font-extrabold tracking-wider text-[11px] sm:text-xs text-navy-900">SAHAYAK</span>
               <span className="hidden sm:inline text-warm-400">/</span>
               <span className="hidden sm:inline font-sans text-navy-700 font-medium truncate text-xs">
                 {currentUser?.department || 'Department of Engineering'}

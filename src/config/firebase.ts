@@ -22,6 +22,13 @@ export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfi
 export const auth = getAuth(app);
 export const db = getFirestore(app);
 
+// Secondary Firebase Auth instance for bulk-importing student logins without displacing the logged-in HOD/teacher session
+export function getSecondaryAuth() {
+  const existing = getApps().find((a) => a.name === 'smartattend-bulk-importer');
+  const secondaryApp = existing || initializeApp(firebaseConfig, 'smartattend-bulk-importer');
+  return getAuth(secondaryApp);
+}
+
 // Connect emulators if specified
 if (import.meta.env.VITE_USE_FIREBASE_EMULATOR === 'true') {
   connectAuthEmulator(auth, 'http://localhost:9099');

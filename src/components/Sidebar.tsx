@@ -137,12 +137,14 @@ export const Sidebar: React.FC<SidebarProps> = ({ onClose }) => {
         {/* Brand Header */}
         <div className="h-16 flex items-center px-6 border-b border-warm-300">
           <div className="flex items-center gap-2.5">
-            <div className="h-9 w-9 rounded-md bg-navy-900 flex items-center justify-center text-primary-light shadow-subtle">
-              <QrCode className="h-5 w-5 text-primary" strokeWidth={2.2} />
-            </div>
+            <img
+              src="/sahayak-logo.jpg"
+              alt="Sahayak"
+              className="h-9 w-9 rounded-md object-contain bg-white p-0.5 border border-warm-200 shadow-subtle shrink-0"
+            />
             <div>
-              <span className="font-semibold text-navy-900 tracking-tight text-base flex items-center gap-1.5">
-                SmartAttend
+              <span className="font-extrabold text-navy-900 tracking-tight text-base flex items-center gap-1.5">
+                Sahayak
                 <span className={`text-[10px] font-mono tracking-widest font-medium uppercase px-1.5 py-0.5 rounded border ${
                   isAdmin 
                     ? 'bg-amber-100 text-amber-900 border-amber-300' 

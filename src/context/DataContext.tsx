@@ -56,7 +56,8 @@ import {
   onSnapshot,
   writeBatch
 } from 'firebase/firestore';
-import { db, isLiveFirebaseConfigured } from '../config/firebase';
+import { createUserWithEmailAndPassword, signInWithEmailAndPassword, updateProfile } from 'firebase/auth';
+import { db, getSecondaryAuth, isLiveFirebaseConfigured } from '../config/firebase';
 import { calculateDistanceMeters, stripUndefined } from '../lib/utils';
 import { buildDepartmentJoinCodes, buildDivisionJoinCode, generateInstituteUserId } from '../lib/joinCodes';
 import { buildCompEngineeringSeedPayload } from '../lib/compDemoSeed';
@@ -84,16 +85,54 @@ interface DataContextType {
   addDivision: (div: Omit<Division, 'id'>) => Promise<Division>;
   updateDivision: (id: string, updates: Partial<Division>) => Promise<void>;
   deleteDivision: (id: string) => Promise<void>;
+  saveAndPublishDivisionTimetable: (divisionId: string, slots: TimetableSlot[]) => Promise<{ syncedAllocationsCount: number }>;
+  syncAllocationsFromTimetableSlots: (slots: TimetableSlot[]) => Promise<number>;
+  bulkAddCoursesForYear: (params: {
+    departmentId: string;
+    yearOfStudy: YearOfStudy;
+    semester: string;
+    academicYear?: string;
+    items: Array<{ courseCode: string; courseName: string; description?: string }>;
+  }) => Promise<Course[]>;
+  deleteCourse: (courseId: string) => Promise<void>;
   
   allocateSubjectToDivision: (alloc: Omit<SubjectAllocation, 'id'>) => Promise<SubjectAllocation>;
   updateSubjectAllocation: (allocationId: string, updates: Partial<SubjectAllocation>) => Promise<void>;
   removeSubjectAllocation: (allocationId: string) => Promise<void>;
   isFacultyAuthorizedForCourse: (teacherId: string, courseId: string, divisionId?: string, batch?: string) => boolean;
   bulkAddStudentsToDivision: (divisionId: string, students: Array<{ fullName: string; email: string; rollNo?: string; yearOfStudy?: YearOfStudy }>) => Promise<{ addedCount: number; message: string }>;
+  bulkImportStudentsWithAuthToDivision: (
+    divisionId: string,
+    students: Array<{ prn: string; fullName: string; email?: string; rollNo?: string }>,
+    onProgress?: (completed: number, total: number) => void
+  ) => Promise<{
+    importedCount: number;
+    updatedCount: number;
+    errors: Array<{ prn: string; fullName: string; reason: string }>;
+    message: string;
+  }>;
   addStudentToDivision: (divisionId: string, studentData: { fullName: string; email: string; rollNo?: string; semester?: string }) => Promise<UserProfile>;
   updateClassStudentInfo: (studentUid: string, divisionId: string, updates: { fullName?: string; email?: string; rollNo?: string; studentId?: string; semester?: string; yearOfStudy?: YearOfStudy; divisionId?: string }) => Promise<void>;
   removeStudentFromDivision: (studentUid: string, divisionId: string) => Promise<void>;
   bulkAddFacultyToDepartment: (departmentId: string, facultyList: Array<{ fullName: string; email: string; facultyId: string; role?: 'teacher' | 'admin' }>) => Promise<{ addedCount: number; message: string }>;
+  bulkImportFacultyWithAuthToDepartment: (
+    departmentId: string,
+    facultyList: Array<{ fullName: string; email: string; password?: string; designation?: string }>,
+    onProgress?: (completed: number, total: number) => void
+  ) => Promise<{
+    importedCount: number;
+    updatedCount: number;
+    credentials: Array<{
+      fullName: string;
+      username: string;
+      email: string;
+      password: string;
+      department: string;
+      status: 'Created' | 'Updated';
+    }>;
+    errors: Array<{ fullName: string; email: string; reason: string }>;
+    message: string;
+  }>;
   seedDepartmentDemoData: (departmentId?: string) => Promise<{
     message: string;
     divisionsCount: number;
@@ -159,6 +198,7 @@ interface DataContextType {
     cancellationReason?: string;
     isLiveNow: boolean;
     isEligibleForQR: boolean;
+    hasEnded?: boolean;
     eligibilityReason?: string;
   };
   updateSessionToken: (sessionId: string, token: string, expiresAt: number) => Promise<void>;
@@ -830,8 +870,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Course actions
   const addCourse = async (data: Omit<Course, 'id' | 'createdAt' | 'status' | 'enrolledCount'>) => {
-    const courseId = `course_${Date.now()}`;
-    const newCourse: Course = {
+    const courseId = `course_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    const newCourse: Course = stripUndefined({
       ...data,
       id: courseId,
       createdAt: new Date().toISOString(),
@@ -839,7 +879,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       enrolledCount: 0,
       organizationId: data.organizationId || currentUser?.organizationId || 'org_apex_tech',
       organizationCode: data.organizationCode || currentUser?.organizationCode || 'APEX101'
-    };
+    });
 
     try {
       if (isLiveFirebaseConfigured) {
@@ -853,12 +893,87 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return newCourse;
   };
 
+  const bulkAddCoursesForYear = async (params: {
+    departmentId: string;
+    yearOfStudy: YearOfStudy;
+    semester: string;
+    academicYear?: string;
+    items: Array<{ courseCode: string; courseName: string; description?: string }>;
+  }): Promise<Course[]> => {
+    const targetDept = departments.find(d => d.id === params.departmentId);
+    const deptName = targetDept?.name || currentUser?.department || 'Engineering';
+    const deptCode = targetDept?.code || deptName.slice(0, 4).toUpperCase();
+    const orgId = targetDept?.organizationId || userOrgId;
+    const orgCode = (targetDept?.organizationCode || userOrgCode || 'APEX101').toUpperCase();
+    const now = new Date().toISOString();
+    const created: Course[] = [];
+
+    for (const item of params.items) {
+      const cleanCode = item.courseCode.trim().toUpperCase();
+      const cleanName = item.courseName.trim();
+      if (!cleanCode || !cleanName) continue;
+
+      const duplicate = courses.find(
+        c =>
+          (c.departmentId === params.departmentId || c.department === deptName) &&
+          c.yearOfStudy === params.yearOfStudy &&
+          c.courseCode.toUpperCase() === cleanCode
+      );
+      if (duplicate) continue;
+
+      const courseId = `course_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+      const courseObj: Course = stripUndefined({
+        id: courseId,
+        organizationId: orgId,
+        organizationCode: orgCode,
+        courseCode: cleanCode,
+        courseName: cleanName,
+        department: deptName,
+        departmentId: params.departmentId,
+        departmentCode: deptCode,
+        yearOfStudy: params.yearOfStudy,
+        semester: params.semester,
+        academicYear: params.academicYear || '2026-27',
+        teacherId: currentUser?.uid || '',
+        teacherName: currentUser?.fullName || 'Department Curriculum',
+        description: item.description?.trim() || `${cleanName} (${params.yearOfStudy} • ${params.semester})`,
+        createdAt: now,
+        status: 'active',
+        enrolledCount: 0
+      });
+
+      if (isLiveFirebaseConfigured) {
+        try {
+          await setDoc(doc(db, 'courses', courseId), courseObj);
+        } catch (err) {
+          console.warn('bulkAddCoursesForYear firestore notice:', err);
+        }
+      }
+      created.push(courseObj);
+    }
+
+    if (created.length > 0) {
+      setCourses(prev => [...created, ...prev]);
+    }
+    return created;
+  };
+
   const updateCourse = async (id: string, updates: Partial<Course>) => {
     if (isLiveFirebaseConfigured) {
-      await updateDoc(doc(db, 'courses', id), updates);
-    } else {
-      setCourses(prev => prev.map(c => c.id === id ? { ...c, ...updates } : c));
+      await updateDoc(doc(db, 'courses', id), stripUndefined(updates as any));
     }
+    setCourses(prev => prev.map(c => c.id === id ? { ...c, ...updates } : c));
+  };
+
+  const deleteCourse = async (courseId: string) => {
+    if (isLiveFirebaseConfigured) {
+      try {
+        await deleteDoc(doc(db, 'courses', courseId));
+      } catch (err) {
+        console.warn('deleteCourse firestore notice:', err);
+      }
+    }
+    setCourses(prev => prev.filter(c => c.id !== courseId));
   };
 
   // Enrollment actions
@@ -1087,6 +1202,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     cancellationReason?: string;
     isLiveNow: boolean;
     isEligibleForQR: boolean;
+    hasEnded?: boolean;
     eligibilityReason?: string;
   } => {
     const targetDate = dateStr || getTodayDateString();
@@ -1168,29 +1284,22 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     // Target date is TODAY
-    // Allow launching attendance 15 minutes prior to start until 20 minutes after scheduled end
+    // Allow launching attendance 15 minutes prior to start through the end of the scheduled day
+    // so teachers can click "Take Attendance" during class OR right after their class ends.
     const earliestEligible = slotStartMinutes - 15;
-    const latestEligible = slotEndMinutes + 20;
-
     const isLiveNow = currentMinutes >= slotStartMinutes && currentMinutes <= slotEndMinutes;
-    const isEligibleWindow = currentMinutes >= earliestEligible && currentMinutes <= latestEligible;
-
-    if (currentMinutes > latestEligible) {
-      // Slot window expired without attendance started -> NOT CONDUCTED
-      return {
-        status: 'NOT_CONDUCTED',
-        isLiveNow: false,
-        isEligibleForQR: currentUser?.role === 'admin', // Admins can override for simulation/testing
-        eligibilityReason: 'Lecture time slot has expired without attendance being conducted.'
-      };
-    }
+    const hasEnded = currentMinutes > slotEndMinutes;
+    const isEligibleWindow = currentMinutes >= earliestEligible;
 
     if (isEligibleWindow) {
       return {
         status: isLiveNow ? 'IN_PROGRESS' : 'SCHEDULED',
         isLiveNow,
+        hasEnded,
         isEligibleForQR: true,
-        eligibilityReason: 'Eligible for live QR attendance.'
+        eligibilityReason: hasEnded
+          ? 'Class ended — ready to mark today’s attendance.'
+          : 'Eligible for live QR attendance.'
       };
     }
 
@@ -1198,8 +1307,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return {
       status: 'SCHEDULED',
       isLiveNow: false,
+      hasEnded: false,
       isEligibleForQR: currentUser?.role === 'admin', // Admin bypass for preview
-      eligibilityReason: `Scheduled for ${slot.startTime}. QR generation opens 15 minutes before class.`
+      eligibilityReason: `Scheduled for ${slot.startTime}. Take Attendance opens 15 minutes before class.`
     };
   };
 
@@ -1948,6 +2058,136 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  // Auto-upsert SubjectAllocation authorizations from published timetable slots so
+  // Teacher Dashboard ("My Courses"), Today's Agenda & Take Attendance unlock immediately.
+  const syncAllocationsFromTimetableSlots = async (slots: TimetableSlot[]): Promise<number> => {
+    const teachingSlots = slots.filter(
+      s => s.sessionType !== 'break' && s.courseId && s.teacherId && s.divisionId
+    );
+    if (teachingSlots.length === 0) return 0;
+
+    // Group weekly hours per (courseId, teacherId, divisionId, batch)
+    const grouped = new Map<string, { slot: TimetableSlot; hours: number }>();
+    for (const s of teachingSlots) {
+      const batchKey = s.batch && s.batch.trim() ? s.batch.trim() : 'All';
+      const key = `${s.divisionId}__${s.courseId}__${s.teacherId}__${batchKey}`;
+      const prev = grouped.get(key);
+      grouped.set(key, {
+        slot: s,
+        hours: (prev?.hours || 0) + (s.sessionType === 'practical' ? 2 : 1)
+      });
+    }
+
+    const toCreate: SubjectAllocation[] = [];
+    const now = new Date().toISOString();
+
+    for (const { slot, hours } of grouped.values()) {
+      const targetDiv = divisions.find(d => d.id === slot.divisionId);
+      const targetCourse = courses.find(c => c.id === slot.courseId);
+      const targetTeacher = organizationUsers.find(u => u.uid === slot.teacherId);
+      const batchKey = slot.batch && slot.batch.trim() ? slot.batch.trim() : 'All';
+
+      const exists = subjectAllocations.some(
+        a =>
+          a.divisionId === slot.divisionId &&
+          a.courseId === slot.courseId &&
+          a.teacherId === slot.teacherId &&
+          (a.batch || 'All') === batchKey
+      );
+      if (exists) continue;
+
+      const allocId = `alloc_tt_${slot.divisionId}_${slot.courseId}_${slot.teacherId}_${batchKey}`.replace(
+        /[^a-zA-Z0-9_-]/g,
+        '_'
+      );
+
+      const newAlloc: SubjectAllocation = stripUndefined({
+        id: allocId,
+        organizationId: slot.organizationId || targetDiv?.organizationId || userOrgId,
+        organizationCode: slot.organizationCode || targetDiv?.organizationCode || userOrgCode || 'APEX101',
+        courseId: slot.courseId,
+        courseCode: slot.courseCode || targetCourse?.courseCode || 'SUB',
+        courseName: slot.courseName || targetCourse?.courseName || 'Subject',
+        teacherId: slot.teacherId,
+        teacherName: slot.teacherName || targetTeacher?.fullName || 'Faculty',
+        teacherEmail: targetTeacher?.email,
+        departmentId: targetDiv?.departmentId || targetCourse?.departmentId,
+        departmentName: targetDiv?.departmentName || slot.department || targetCourse?.department || 'Engineering',
+        yearOfStudy: slot.yearOfStudy || targetDiv?.yearOfStudy || targetCourse?.yearOfStudy,
+        divisionId: slot.divisionId!,
+        divisionName: slot.divisionName || targetDiv?.name || 'Division A',
+        academicYear: targetDiv?.academicYear || targetCourse?.academicYear || '2026-27',
+        semester: targetCourse?.semester || 'Semester 1',
+        batch: batchKey,
+        weeklyHours: hours,
+        assignedBy: currentUser?.uid || 'timetable_auto_sync',
+        assignedAt: now,
+        status: 'active'
+      });
+
+      toCreate.push(newAlloc);
+    }
+
+    if (toCreate.length > 0) {
+      if (isLiveFirebaseConfigured) {
+        try {
+          const batch = writeBatch(db);
+          toCreate.forEach(a => batch.set(doc(db, 'subjectAllocations', a.id), a, { merge: true }));
+          await batch.commit();
+        } catch (err) {
+          console.warn('syncAllocationsFromTimetableSlots firestore notice:', err);
+        }
+      }
+      setSubjectAllocations(prev => {
+        const createdIds = new Set(toCreate.map(a => a.id));
+        const next = [...toCreate, ...prev.filter(a => !createdIds.has(a.id))];
+        try { localStorage.setItem('smartattend_allocations', JSON.stringify(next)); } catch {}
+        return next;
+      });
+    }
+
+    return toCreate.length;
+  };
+
+  // Save & Publish Timetable for a Single Division (preserves other divisions' schedules)
+  const saveAndPublishDivisionTimetable = async (
+    divisionId: string,
+    divisionSlots: TimetableSlot[]
+  ): Promise<{ syncedAllocationsCount: number }> => {
+    const cleanSlots = divisionSlots.map(s =>
+      stripUndefined({
+        ...s,
+        divisionId,
+        organizationId: s.organizationId || currentUser?.organizationId || userOrgId,
+        organizationCode: s.organizationCode || currentUser?.organizationCode || userOrgCode || 'APEX101',
+        status: 'published' as const
+      })
+    );
+
+    const existingForDiv = timetable.filter(t => t.divisionId === divisionId);
+    const remainingSlots = timetable.filter(t => t.divisionId !== divisionId);
+    const nextAll = [...remainingSlots, ...cleanSlots];
+
+    setTimetable(nextAll);
+    try {
+      localStorage.setItem('smartattend_timetable', JSON.stringify(nextAll));
+    } catch {}
+
+    if (isLiveFirebaseConfigured) {
+      try {
+        const batch = writeBatch(db);
+        existingForDiv.forEach(s => batch.delete(doc(db, 'timetable', s.id)));
+        cleanSlots.forEach(s => batch.set(doc(db, 'timetable', s.id), s));
+        await batch.commit();
+      } catch (err) {
+        console.warn('saveAndPublishDivisionTimetable firestore notice:', err);
+      }
+    }
+
+    const syncedAllocationsCount = await syncAllocationsFromTimetableSlots(cleanSlots);
+    return { syncedAllocationsCount };
+  };
+
   // Sync Published Timetable Version into ERP Active Schedule
   // Ensures Live Attendance, Teacher Agenda, Student Schedule & GFM Free-Slot Finder reflect CP-SAT published output.
   const setPublishedTimetableSlots = async (publishedSlots: TimetableSlot[]) => {
@@ -1983,6 +2223,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         console.warn('Firestore setPublishedTimetableSlots notice:', err);
       }
     }
+
+    await syncAllocationsFromTimetableSlots(cleanSlots);
   };
 
   const updateAttendanceStatus = async (recordId: string, newStatus: 'present' | 'absent' | 'late' | 'excused', reason: string) => {
@@ -2466,6 +2708,182 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   };
 
+  const bulkImportStudentsWithAuthToDivision = async (
+    divisionId: string,
+    studentsList: Array<{ prn: string; fullName: string; email?: string; rollNo?: string }>,
+    onProgress?: (completed: number, total: number) => void
+  ) => {
+    if (!canManageDivisionStudents(divisionId)) {
+      throw new Error('Unauthorized: Only the assigned Class Teacher or HOD can import students into this division.');
+    }
+    const targetDivision = divisions.find(d => d.id === divisionId);
+    if (!targetDivision) {
+      throw new Error('Selected division was not found.');
+    }
+
+    const orgCode = (targetDivision.organizationCode || userOrgCode || 'APEX101').toUpperCase();
+    const orgId = targetDivision.organizationId || userOrgId;
+    const secondaryAuth = isLiveFirebaseConfigured ? getSecondaryAuth() : null;
+
+    let importedCount = 0;
+    let updatedCount = 0;
+    const errors: Array<{ prn: string; fullName: string; reason: string }> = [];
+    const upsertedUsers: UserProfile[] = [];
+    const now = new Date().toISOString();
+
+    for (let i = 0; i < studentsList.length; i++) {
+      const row = studentsList[i];
+      const rawPrn = String(row.prn || '').trim();
+      const prnUpper = rawPrn.toUpperCase();
+      const fullName = String(row.fullName || '').trim();
+
+      if (!prnUpper || !fullName) {
+        errors.push({ prn: rawPrn || '-', fullName: fullName || '-', reason: 'Missing PRN or Name' });
+        onProgress?.(i + 1, studentsList.length);
+        continue;
+      }
+
+      if (rawPrn.length < 6) {
+        errors.push({
+          prn: prnUpper,
+          fullName,
+          reason: 'PRN must be at least 6 characters to be used as login password.'
+        });
+        onProgress?.(i + 1, studentsList.length);
+        continue;
+      }
+
+      const email = (
+        row.email?.trim() || `${prnUpper.toLowerCase()}@${orgCode.toLowerCase()}.student.edu`
+      ).toLowerCase();
+      const rollNo = (row.rollNo?.trim() || prnUpper).toUpperCase();
+
+      const existingLocal = organizationUsers.find(
+        u =>
+          u.email.toLowerCase() === email ||
+          u.studentId?.toUpperCase() === prnUpper ||
+          u.rollNo?.toUpperCase() === prnUpper
+      );
+
+      let uid = existingLocal?.uid || `student_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+
+      if (isLiveFirebaseConfigured && secondaryAuth) {
+        try {
+          const cred = await createUserWithEmailAndPassword(secondaryAuth, email, rawPrn);
+          await updateProfile(cred.user, { displayName: fullName });
+          uid = cred.user.uid;
+        } catch (err: any) {
+          if (err?.code === 'auth/email-already-in-use') {
+            try {
+              const cred = await signInWithEmailAndPassword(secondaryAuth, email, rawPrn);
+              uid = cred.user.uid;
+            } catch (signInErr: any) {
+              if (!existingLocal) {
+                errors.push({
+                  prn: prnUpper,
+                  fullName,
+                  reason: signInErr?.message || 'Account already exists with a different password.'
+                });
+                onProgress?.(i + 1, studentsList.length);
+                continue;
+              }
+            }
+          } else {
+            errors.push({
+              prn: prnUpper,
+              fullName,
+              reason: err?.message || 'Failed to create Firebase Auth account.'
+            });
+            onProgress?.(i + 1, studentsList.length);
+            continue;
+          }
+        }
+      }
+
+      const profile: UserProfile = stripUndefined({
+        ...(existingLocal || {}),
+        uid,
+        fullName,
+        email,
+        role: 'student',
+        studentId: prnUpper,
+        rollNo,
+        organizationId: orgId,
+        organizationCode: orgCode,
+        organizationName: currentUser?.organizationName || 'Institute',
+        department: targetDivision.departmentName,
+        departmentId: targetDivision.departmentId,
+        yearOfStudy: targetDivision.yearOfStudy,
+        divisionId: targetDivision.id,
+        divisionName: targetDivision.name,
+        divisionCode: targetDivision.divisionCode,
+        academicYear: targetDivision.academicYear,
+        createdAt: existingLocal?.createdAt || now,
+        updatedAt: now
+      });
+
+      if (isLiveFirebaseConfigured) {
+        try {
+          await setDoc(doc(db, 'users', uid), profile, { merge: true });
+          await setDoc(
+            doc(db, 'prnDirectory', prnUpper),
+            {
+              prn: prnUpper,
+              email,
+              organizationId: orgId,
+              organizationCode: orgCode,
+              divisionId: targetDivision.id,
+              updatedAt: now
+            },
+            { merge: true }
+          );
+        } catch (fsErr: any) {
+          errors.push({
+            prn: prnUpper,
+            fullName,
+            reason: fsErr?.message || 'Failed to save student profile to Firestore.'
+          });
+          onProgress?.(i + 1, studentsList.length);
+          continue;
+        }
+      }
+
+      if (existingLocal) updatedCount++;
+      else importedCount++;
+
+      upsertedUsers.push(profile);
+      onProgress?.(i + 1, studentsList.length);
+    }
+
+    if (upsertedUsers.length > 0) {
+      setOrganizationUsers(prev => {
+        const upsertedByEmail = new Map(upsertedUsers.map(u => [u.email.toLowerCase(), u]));
+        const upsertedByUid = new Map(upsertedUsers.map(u => [u.uid, u]));
+        const remaining = prev.filter(
+          u => !upsertedByEmail.has(u.email.toLowerCase()) && !upsertedByUid.has(u.uid)
+        );
+        const next = [...upsertedUsers, ...remaining];
+        try { localStorage.setItem('smartattend_all_users', JSON.stringify(next)); } catch {}
+        return next;
+      });
+
+      if (importedCount > 0) {
+        await updateDivision(divisionId, {
+          studentCount: (targetDivision.studentCount || 0) + importedCount
+        });
+      }
+    }
+
+    return {
+      importedCount,
+      updatedCount,
+      errors,
+      message: `Imported ${importedCount} new and updated ${updatedCount} existing students into ${targetDivision.departmentName} - ${targetDivision.name}.${
+        errors.length > 0 ? ` ${errors.length} row(s) had errors.` : ''
+      }`
+    };
+  };
+
   const addStudentToDivision = async (
     divisionId: string,
     studentData: { fullName: string; email: string; rollNo?: string; semester?: string }
@@ -2665,6 +3083,193 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return {
       addedCount: newFaculty.length,
       message: `Successfully onboarded ${newFaculty.length} faculty to ${deptName}`
+    };
+  };
+
+  // Bulk import department faculty with real Firebase Auth accounts, generated Username + Password, and credential export payload
+  const bulkImportFacultyWithAuthToDepartment = async (
+    departmentId: string,
+    facultyList: Array<{ fullName: string; email: string; password?: string; designation?: string }>,
+    onProgress?: (completed: number, total: number) => void
+  ) => {
+    const targetDept = departments.find(d => d.id === departmentId);
+    const deptName = targetDept?.name || currentUser?.department || 'Engineering';
+    const deptCode = (targetDept?.code || deptName.slice(0, 4)).toUpperCase();
+    const orgId = targetDept?.organizationId || userOrgId;
+    const orgCode = (targetDept?.organizationCode || userOrgCode || 'APEX101').toUpperCase();
+    const orgName = currentUser?.organizationName || 'Institute';
+    const secondaryAuth = isLiveFirebaseConfigured ? getSecondaryAuth() : null;
+
+    const existingPool = [...organizationUsers];
+    const now = new Date().toISOString();
+
+    let importedCount = 0;
+    let updatedCount = 0;
+    const credentials: Array<{
+      fullName: string;
+      username: string;
+      email: string;
+      password: string;
+      department: string;
+      status: 'Created' | 'Updated';
+    }> = [];
+    const errors: Array<{ fullName: string; email: string; reason: string }> = [];
+    const upsertedUsers: UserProfile[] = [];
+
+    const makeFacultyPassword = (codePrefix: string) => {
+      const prefix = codePrefix.replace(/[^A-Za-z]/g, '').slice(0, 4) || 'Fac';
+      const formattedPrefix = prefix.charAt(0).toUpperCase() + prefix.slice(1).toLowerCase();
+      const num = Math.floor(1000 + Math.random() * 9000);
+      return `${formattedPrefix}@${num}`;
+    };
+
+    for (let i = 0; i < facultyList.length; i++) {
+      const row = facultyList[i];
+      const fullName = String(row.fullName || '').trim();
+      const email = String(row.email || '').trim().toLowerCase();
+
+      if (!fullName || !email || !email.includes('@')) {
+        errors.push({
+          fullName: fullName || '-',
+          email: email || '-',
+          reason: 'Missing valid Name or Email address'
+        });
+        onProgress?.(i + 1, facultyList.length);
+        continue;
+      }
+
+      const existingLocal = existingPool.find(u => u.email.toLowerCase() === email);
+      const username =
+        existingLocal?.facultyId ||
+        generateInstituteUserId({
+          organizationCode: orgCode,
+          departmentCode: deptCode,
+          departmentName: deptName,
+          role: 'teacher',
+          existingUsers: existingPool
+        });
+
+      const generatedPassword =
+        row.password && row.password.trim().length >= 6
+          ? row.password.trim()
+          : makeFacultyPassword(deptCode);
+
+      let uid = existingLocal?.uid || `faculty_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      let accountStatus: 'Created' | 'Updated' = existingLocal ? 'Updated' : 'Created';
+
+      if (isLiveFirebaseConfigured && secondaryAuth) {
+        try {
+          const cred = await createUserWithEmailAndPassword(secondaryAuth, email, generatedPassword);
+          await updateProfile(cred.user, { displayName: fullName });
+          uid = cred.user.uid;
+          accountStatus = 'Created';
+        } catch (err: any) {
+          if (err?.code === 'auth/email-already-in-use') {
+            accountStatus = 'Updated';
+            if (!existingLocal) {
+              errors.push({
+                fullName,
+                email,
+                reason: 'Auth account already exists in Firebase with an earlier password.'
+              });
+              onProgress?.(i + 1, facultyList.length);
+              continue;
+            }
+          } else {
+            errors.push({
+              fullName,
+              email,
+              reason: err?.message || 'Failed to create Firebase Auth login.'
+            });
+            onProgress?.(i + 1, facultyList.length);
+            continue;
+          }
+        }
+      }
+
+      const profile: UserProfile = stripUndefined({
+        ...(existingLocal || {}),
+        uid,
+        fullName,
+        email,
+        role: (existingLocal?.role === 'dept_admin' || existingLocal?.role === 'admin') ? existingLocal.role : 'teacher',
+        facultyId: username,
+        organizationId: orgId,
+        organizationCode: orgCode,
+        organizationName: orgName,
+        department: deptName,
+        departmentId,
+        designation: row.designation?.trim() || existingLocal?.designation || 'Assistant Professor',
+        isHOD: existingLocal?.isHOD || false,
+        isClassTeacher: existingLocal?.isClassTeacher || false,
+        createdAt: existingLocal?.createdAt || now,
+        updatedAt: now
+      });
+
+      if (isLiveFirebaseConfigured) {
+        try {
+          await setDoc(doc(db, 'users', uid), profile, { merge: true });
+          await setDoc(
+            doc(db, 'loginDirectory', username.toUpperCase()),
+            {
+              identifier: username.toUpperCase(),
+              email,
+              organizationId: orgId,
+              organizationCode: orgCode,
+              departmentId,
+              updatedAt: now
+            },
+            { merge: true }
+          );
+        } catch (fsErr: any) {
+          errors.push({
+            fullName,
+            email,
+            reason: fsErr?.message || 'Failed to save faculty profile to Firestore.'
+          });
+          onProgress?.(i + 1, facultyList.length);
+          continue;
+        }
+      }
+
+      if (accountStatus === 'Created') importedCount++;
+      else updatedCount++;
+
+      credentials.push({
+        fullName,
+        username,
+        email,
+        password: accountStatus === 'Created' ? generatedPassword : '(Existing password preserved)',
+        department: deptName,
+        status: accountStatus
+      });
+
+      upsertedUsers.push(profile);
+      existingPool.push(profile);
+      onProgress?.(i + 1, facultyList.length);
+    }
+
+    if (upsertedUsers.length > 0) {
+      setOrganizationUsers(prev => {
+        const upsertedEmails = new Set(upsertedUsers.map(u => u.email.toLowerCase()));
+        const upsertedUids = new Set(upsertedUsers.map(u => u.uid));
+        const next = [
+          ...upsertedUsers,
+          ...prev.filter(u => !upsertedEmails.has(u.email.toLowerCase()) && !upsertedUids.has(u.uid))
+        ];
+        try { localStorage.setItem('smartattend_all_users', JSON.stringify(next)); } catch {}
+        return next;
+      });
+    }
+
+    return {
+      importedCount,
+      updatedCount,
+      credentials,
+      errors,
+      message: `Created ${importedCount} new and updated ${updatedCount} faculty account(s) in ${deptName}.${
+        errors.length > 0 ? ` ${errors.length} row(s) had errors.` : ''
+      }`
     };
   };
 
@@ -3915,7 +4520,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         divisions: scopedDivisions,
         subjectAllocations: scopedAllocations,
         addCourse,
+        bulkAddCoursesForYear,
         updateCourse,
+        deleteCourse,
         requestEnrollment,
         approveRequest,
         rejectRequest,
@@ -3928,6 +4535,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         endSession,
         verifyAndRecordAttendance,
         setPublishedTimetableSlots,
+        saveAndPublishDivisionTimetable,
+        syncAllocationsFromTimetableSlots,
         dayConfigs,
         setDayConfig,
         updateAttendanceStatus,
@@ -3951,10 +4560,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         scheduleExtraLecture,
         getSlotConductStatus,
         bulkAddStudentsToDivision,
+        bulkImportStudentsWithAuthToDivision,
         addStudentToDivision,
         updateClassStudentInfo,
         removeStudentFromDivision,
         bulkAddFacultyToDepartment,
+        bulkImportFacultyWithAuthToDepartment,
         seedDepartmentDemoData,
         completeInstituteOnboarding,
         deviceChangeRequests: scopedDeviceRequests,

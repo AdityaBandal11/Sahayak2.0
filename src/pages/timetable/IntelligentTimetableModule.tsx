@@ -334,6 +334,30 @@ export const IntelligentTimetableModule: React.FC = () => {
               preassignedTheoryFacultyId: alloc.teacherId || null
             });
           }
+        } else {
+          // Include Year-matched subjects created in HOD "Year Subjects" tab so Step 4 shows them for teacher assignment
+          const yearCourses = deptCourses.filter(
+            c => !c.yearOfStudy || c.yearOfStudy === div.yearOfStudy
+          );
+          for (const subj of yearCourses) {
+            payloadRequirements.push({
+              id: `req_${div.id}_${subj.id}`,
+              subjectId: subj.id,
+              subjectCode: subj.courseCode,
+              subjectName: subj.courseName,
+              divisionId: div.id,
+              academicYearCode: yearToShort(div.yearOfStudy),
+              theorySessionsPerWeek: 3,
+              theoryDurationSlots: 1,
+              practicalSessionsPerWeek: divBatchIds.length > 0 ? 1 : 0,
+              practicalDurationSlots: 2,
+              practicalBatchIds: divBatchIds,
+              requiredRoomType: 'CLASSROOM',
+              requiredLabType: 'LABORATORY',
+              eligibleFacultyIds: deptFaculty.map(f => f.uid),
+              preassignedTheoryFacultyId: null
+            });
+          }
         }
       }
 

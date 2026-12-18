@@ -509,6 +509,7 @@ export function mapEntriesToErpSlots(params: {
       teacherId: e.facultyId,
       teacherName: e.facultyName || 'Faculty',
       department: departmentName || matchedCourse?.department || 'Engineering',
+      yearOfStudy: matchedCourse?.yearOfStudy,
       divisionId: e.divisionId,
       divisionName: e.divisionName,
       batch: e.batchName || (e.sessionType === 'THEORY' ? 'All' : undefined),

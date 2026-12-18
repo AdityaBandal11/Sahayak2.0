@@ -91,5 +91,17 @@ service cloud.firestore {
     match /outreachDispatches/{dispatchId} {
       allow read, write: if true;
     }
+
+    // 17. PRN Login Directory (Maps PRN -> Auth email for PRN-based student login)
+    match /prnDirectory/{prnKey} {
+      allow read: if true;
+      allow write: if isAuthenticated();
+    }
+
+    // 18. Unified Login Directory (Maps Faculty Username/ID -> Auth email)
+    match /loginDirectory/{identifierKey} {
+      allow read: if true;
+      allow write: if isAuthenticated();
+    }
   }
 }

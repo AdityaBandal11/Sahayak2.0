@@ -15,8 +15,12 @@ import {
   Check,
   AlertCircle,
   Lock,
-  X
+  X,
+  Upload,
+  Download,
+  FileSpreadsheet
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import { formatDate } from '../../lib/utils';
 import { UserProfile } from '../../types';
 import { buildDivisionJoinCode, generateInstituteUserId } from '../../lib/joinCodes';
@@ -33,6 +37,7 @@ export const ManageStudents: React.FC = () => {
     removeStudentFromCourse,
     resetStudentDevice,
     addStudentToDivision,
+    bulkImportStudentsWithAuthToDivision,
     updateClassStudentInfo,
     removeStudentFromDivision
   } = useData();
@@ -118,6 +123,23 @@ export const ManageStudents: React.FC = () => {
   const [clsFullName, setClsFullName] = useState('');
   const [clsEmail, setClsEmail] = useState('');
   const [clsRollNo, setClsRollNo] = useState('');
+
+  // Excel Bulk Import Modal State
+  const [isExcelModalOpen, setIsExcelModalOpen] = useState(false);
+  const [excelTargetDivisionId, setExcelTargetDivisionId] = useState<string>('');
+  const [excelFileName, setExcelFileName] = useState<string>('');
+  const [parsedExcelRows, setParsedExcelRows] = useState<
+    Array<{ prn: string; fullName: string; email?: string; rollNo?: string }>
+  >([]);
+  const [excelParseError, setExcelParseError] = useState<string | null>(null);
+  const [isImportingExcel, setIsImportingExcel] = useState(false);
+  const [importProgress, setImportProgress] = useState<{ done: number; total: number } | null>(null);
+  const [importSummary, setImportSummary] = useState<{
+    importedCount: number;
+    updatedCount: number;
+    errors: Array<{ prn: string; fullName: string; reason: string }>;
+    message: string;
+  } | null>(null);
   const [clsSemester, setClsSemester] = useState('6th Semester');
   const [clsTargetDivisionId, setClsTargetDivisionId] = useState('');
   const [clsSubmitting, setClsSubmitting] = useState(false);
@@ -289,6 +311,141 @@ export const ManageStudents: React.FC = () => {
     setStudentEmail('');
   };
 
+  const handleOpenExcelModal = () => {
+    setExcelTargetDivisionId(activeDivision?.id || managedClassDivisions[0]?.id || '');
+    setExcelFileName('');
+    setParsedExcelRows([]);
+    setExcelParseError(null);
+    setImportProgress(null);
+    setImportSummary(null);
+    setIsExcelModalOpen(true);
+  };
+
+  const handleDownloadSampleExcel = () => {
+    const sampleRows = [
+      { PRN: '72214589G', Name: 'Aarav Sharma' },
+      { PRN: '72214590K', Name: 'Priya Nair' },
+      { PRN: '72214591M', Name: 'Rohan Kulkarni' }
+    ];
+    const ws = XLSX.utils.json_to_sheet(sampleRows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Students');
+    XLSX.writeFile(wb, 'student_prn_import_template.xlsx');
+  };
+
+  const handleExcelFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    setExcelParseError(null);
+    setImportSummary(null);
+    setParsedExcelRows([]);
+    if (!file) return;
+
+    setExcelFileName(file.name);
+    try {
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: 'array' });
+      const firstSheetName = workbook.SheetNames[0];
+      if (!firstSheetName) {
+        setExcelParseError('The uploaded Excel file has no sheets.');
+        return;
+      }
+      const sheet = workbook.Sheets[firstSheetName];
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, { defval: '' });
+
+      if (rawRows.length === 0) {
+        setExcelParseError('The uploaded Excel sheet is empty.');
+        return;
+      }
+
+      const pickField = (row: Record<string, any>, candidates: string[]): string => {
+        const entries = Object.entries(row);
+        for (const [k, v] of entries) {
+          const norm = k.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+          if (candidates.includes(norm)) {
+            return String(v ?? '').trim();
+          }
+        }
+        return '';
+      };
+
+      const extracted: Array<{ prn: string; fullName: string; email?: string; rollNo?: string }> = [];
+      const seenPrns = new Set<string>();
+
+      for (const r of rawRows) {
+        const prn = pickField(r, [
+          'prn',
+          'prnno',
+          'prnnumber',
+          'prnid',
+          'studentid',
+          'regno',
+          'registrationno',
+          'registrationnumber'
+        ]);
+        const fullName = pickField(r, [
+          'name',
+          'fullname',
+          'studentname',
+          'nameofstudent',
+          'studentfullname'
+        ]);
+        const email = pickField(r, ['email', 'emailid', 'mail', 'collegeemail']);
+        const rollNo = pickField(r, ['rollno', 'roll', 'rollnumber']);
+
+        if (!prn && !fullName) continue;
+        const cleanPrn = prn.toUpperCase();
+        if (cleanPrn && seenPrns.has(cleanPrn)) continue;
+        if (cleanPrn) seenPrns.add(cleanPrn);
+
+        extracted.push({
+          prn: cleanPrn,
+          fullName,
+          email: email || undefined,
+          rollNo: rollNo || undefined
+        });
+      }
+
+      if (extracted.length === 0) {
+        setExcelParseError(
+          'Could not find "PRN" and "Name" columns. Please ensure your Excel header row has PRN and Name columns.'
+        );
+        return;
+      }
+
+      setParsedExcelRows(extracted);
+    } catch (err: any) {
+      setExcelParseError(err?.message || 'Failed to parse Excel file. Please upload a valid .xlsx, .xls, or .csv file.');
+    }
+  };
+
+  const handleConfirmExcelImport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!excelTargetDivisionId || parsedExcelRows.length === 0) return;
+
+    setIsImportingExcel(true);
+    setExcelParseError(null);
+    setImportSummary(null);
+    setImportProgress({ done: 0, total: parsedExcelRows.length });
+
+    try {
+      const res = await bulkImportStudentsWithAuthToDivision(
+        excelTargetDivisionId,
+        parsedExcelRows,
+        (done, total) => setImportProgress({ done, total })
+      );
+      setImportSummary(res);
+      setSelectedDivisionId(excelTargetDivisionId);
+      setActionMessage({
+        type: res.errors.length > 0 && res.importedCount === 0 ? 'error' : 'success',
+        text: res.message
+      });
+    } catch (err: any) {
+      setExcelParseError(err?.message || 'Failed to import students.');
+    } finally {
+      setIsImportingExcel(false);
+    }
+  };
+
   return (
     <div className="max-w-6xl mx-auto space-y-6">
       {/* Editorial Header */}
@@ -306,14 +463,24 @@ export const ManageStudents: React.FC = () => {
         </div>
 
         {activeTab === 'class' && hasClassTeacherAccess && activeDivision ? (
-          <button
-            type="button"
-            onClick={handleOpenAddClassStudent}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-lg bg-primary hover:bg-primary-hover text-surface text-xs font-semibold shadow-subtle transition-all active:scale-95"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Add Student to Class</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={handleOpenExcelModal}
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-lg border border-primary text-primary hover:bg-primary/5 text-xs font-semibold transition-all"
+            >
+              <Upload className="h-4 w-4" />
+              <span>Import Excel</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenAddClassStudent}
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-lg bg-primary hover:bg-primary-hover text-surface text-xs font-semibold shadow-subtle transition-all active:scale-95"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Add Student to Class</span>
+            </button>
+          </div>
         ) : activeTab === 'courses' && myCourses.length > 0 ? (
           <button
             type="button"
@@ -827,6 +994,195 @@ export const ManageStudents: React.FC = () => {
                   className="px-4 py-2 rounded-md text-xs font-semibold bg-primary hover:bg-primary-hover text-white shadow-subtle"
                 >
                   Add Student
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Import Students from Excel Modal */}
+      {isExcelModalOpen && (
+        <div className="fixed inset-0 z-50 bg-navy-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface border border-warm-300 rounded-xl shadow-modal w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="px-6 py-4 border-b border-warm-200 flex items-center justify-between bg-warm-50 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <FileSpreadsheet className="h-5 w-5 text-primary" />
+                <div>
+                  <h3 className="text-sm font-bold text-navy-900">Import Students from Excel</h3>
+                  <p className="text-[11px] text-navy-600">
+                    Creates student profiles &amp; logins automatically using PRN as both Student ID and initial Password.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isImportingExcel && setIsExcelModalOpen(false)}
+                className="text-navy-400 hover:text-navy-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmExcelImport} className="p-6 space-y-4 overflow-y-auto">
+              {/* Division Selector */}
+              <div>
+                <label className="text-xs font-semibold text-navy-700 block mb-1">
+                  Target Division to Import Into *
+                </label>
+                <select
+                  required
+                  value={excelTargetDivisionId}
+                  onChange={e => setExcelTargetDivisionId(e.target.value)}
+                  disabled={isImportingExcel}
+                  className="w-full px-3 py-2 rounded-md border border-warm-300 text-xs bg-surface text-navy-900 focus:outline-none focus:border-primary"
+                >
+                  {managedClassDivisions.map(d => (
+                    <option key={d.id} value={d.id}>
+                      {d.departmentName} — {d.yearOfStudy} — {d.name} ({d.studentCount || 0} students)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Template + Upload */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-lg bg-warm-50 border border-warm-200">
+                <div className="text-xs text-navy-700">
+                  <div className="font-semibold">Excel Format: PRN &amp; Name</div>
+                  <div className="text-[11px] text-navy-500">
+                    Supports <code className="font-mono">.xlsx</code>, <code className="font-mono">.xls</code>, or <code className="font-mono">.csv</code> with columns <code className="font-mono">PRN</code> and <code className="font-mono">Name</code>.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDownloadSampleExcel}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-warm-300 bg-white hover:bg-warm-100 text-xs font-semibold text-navy-800 shrink-0"
+                >
+                  <Download className="h-3.5 w-3.5 text-primary" />
+                  <span>Sample Excel</span>
+                </button>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-navy-700 block mb-1">Upload Excel File *</label>
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={handleExcelFileChange}
+                  disabled={isImportingExcel}
+                  className="w-full text-xs text-navy-700 file:mr-3 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-primary/10 file:text-primary hover:file:bg-primary/20 border border-warm-300 rounded-md p-1.5 bg-white"
+                />
+                {excelFileName && (
+                  <p className="text-[11px] text-navy-500 mt-1">
+                    Selected: <span className="font-medium text-navy-800">{excelFileName}</span> ({parsedExcelRows.length} student row(s) detected)
+                  </p>
+                )}
+              </div>
+
+              {excelParseError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{excelParseError}</span>
+                </div>
+              )}
+
+              {/* Preview Table */}
+              {parsedExcelRows.length > 0 && (
+                <div className="border border-warm-200 rounded-lg overflow-hidden">
+                  <div className="px-3 py-2 bg-warm-100 border-b border-warm-200 flex items-center justify-between text-[11px] font-semibold text-navy-700">
+                    <span>Preview ({parsedExcelRows.length} students)</span>
+                    <span className="font-mono text-navy-500">Login ID = PRN | Password = PRN</span>
+                  </div>
+                  <div className="max-h-52 overflow-y-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-warm-50 text-[10px] uppercase text-navy-500 sticky top-0">
+                        <tr>
+                          <th className="px-3 py-2">#</th>
+                          <th className="px-3 py-2">PRN</th>
+                          <th className="px-3 py-2">Student Name</th>
+                          <th className="px-3 py-2">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-warm-200">
+                        {parsedExcelRows.map((row, idx) => {
+                          const tooShort = row.prn.length < 6;
+                          const missing = !row.prn || !row.fullName;
+                          return (
+                            <tr key={`${row.prn}-${idx}`} className="bg-white">
+                              <td className="px-3 py-1.5 font-mono text-[11px] text-navy-400">{idx + 1}</td>
+                              <td className="px-3 py-1.5 font-mono font-semibold text-navy-900">{row.prn || '—'}</td>
+                              <td className="px-3 py-1.5 text-navy-800">{row.fullName || '—'}</td>
+                              <td className="px-3 py-1.5">
+                                {missing ? (
+                                  <span className="text-[10px] font-semibold text-red-600">Missing PRN/Name</span>
+                                ) : tooShort ? (
+                                  <span className="text-[10px] font-semibold text-amber-700">PRN &lt; 6 chars</span>
+                                ) : (
+                                  <span className="text-[10px] font-semibold text-emerald-700">Ready</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Progress Bar */}
+              {importProgress && isImportingExcel && (
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-[11px] font-medium text-navy-700">
+                    <span>Creating student profiles &amp; login accounts...</span>
+                    <span className="font-mono">
+                      {importProgress.done} / {importProgress.total}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 bg-warm-200 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-primary transition-all duration-200"
+                      style={{
+                        width: `${Math.round((importProgress.done / Math.max(importProgress.total, 1)) * 100)}%`
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Import Summary */}
+              {importSummary && (
+                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-2">
+                  <div className="font-semibold">{importSummary.message}</div>
+                  {importSummary.errors.length > 0 && (
+                    <div className="text-[11px] text-red-700 space-y-1 max-h-24 overflow-y-auto">
+                      {importSummary.errors.map((err, i) => (
+                        <div key={i}>
+                          • <span className="font-mono font-semibold">{err.prn}</span> ({err.fullName}): {err.reason}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-3 pt-3 border-t border-warm-200">
+                <button
+                  type="button"
+                  disabled={isImportingExcel}
+                  onClick={() => setIsExcelModalOpen(false)}
+                  className="px-4 py-2 rounded-md text-xs font-medium text-navy-700 hover:bg-warm-100 disabled:opacity-50"
+                >
+                  {importSummary ? 'Close' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={isImportingExcel || parsedExcelRows.length === 0 || !excelTargetDivisionId}
+                  className="px-4 py-2 rounded-md text-xs font-semibold bg-primary hover:bg-primary-hover text-white shadow-subtle disabled:opacity-50"
+                >
+                  {isImportingExcel
+                    ? `Importing (${importProgress?.done || 0}/${importProgress?.total || 0})...`
+                    : `Import ${parsedExcelRows.length || ''} Student${parsedExcelRows.length === 1 ? '' : 's'}`}
                 </button>
               </div>
             </form>

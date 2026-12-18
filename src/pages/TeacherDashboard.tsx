@@ -830,6 +830,12 @@ export const TeacherDashboard: React.FC = () => {
                           <span>LIVE NOW</span>
                         </span>
                       )}
+                      {statusInfo.status === 'SCHEDULED' && statusInfo.hasEnded && statusInfo.isEligibleForQR && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                          <Clock className="h-3 w-3" />
+                          <span>CLASS ENDED &bull; READY FOR ATTENDANCE</span>
+                        </span>
+                      )}
                       {statusInfo.status === 'COMPLETED' && (
                         <span className="inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-navy-800 text-white">
                           <Check className="h-3 w-3" />
@@ -908,14 +914,14 @@ export const TeacherDashboard: React.FC = () => {
                       </Link>
                     )}
 
-                    {/* SCHEDULED & Eligible by current time -> Start QR Attendance */}
+                    {/* SCHEDULED & Eligible by current time (or after class ends) -> Take Attendance */}
                     {statusInfo.status === 'SCHEDULED' && statusInfo.isEligibleForQR && (
                       <Link
                         to={`/teacher/take-attendance?courseId=${slot.courseId || ''}&slotId=${slot.id}&topic=${encodeURIComponent(slot.courseName || '')}`}
                         className="px-4 py-2 min-h-[44px] rounded-lg bg-primary hover:bg-primary-hover active:bg-primary-dark text-white text-xs font-bold shadow-subtle inline-flex items-center gap-2 active:scale-95 transition-all"
                       >
                         <QrCode className="h-4 w-4" />
-                        <span>Start Attendance (QR)</span>
+                        <span>Take Attendance</span>
                       </Link>
                     )}
 

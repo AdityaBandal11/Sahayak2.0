@@ -234,7 +234,50 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const loginWithEmail = async (email: string, pass: string): Promise<{ success: boolean; user?: UserProfile; error?: string }> => {
-    const cleanEmail = email.trim().toLowerCase();
+    const rawIdentifier = email.trim();
+    const isIdentifierLogin = !rawIdentifier.includes('@');
+    let cleanEmail = rawIdentifier.toLowerCase();
+
+    if (isIdentifierLogin) {
+      const idUpper = rawIdentifier.toUpperCase();
+      try {
+        const savedUsers: UserProfile[] = JSON.parse(localStorage.getItem('smartattend_all_users') || '[]');
+        const idMatch = savedUsers.find(
+          u =>
+            u.studentId?.toUpperCase() === idUpper ||
+            u.rollNo?.toUpperCase() === idUpper ||
+            u.facultyId?.toUpperCase() === idUpper
+        );
+        if (idMatch?.email) {
+          cleanEmail = idMatch.email.toLowerCase();
+        }
+      } catch {}
+
+      if (cleanEmail === rawIdentifier.toLowerCase() && isLiveFirebaseConfigured) {
+        for (const colName of ['loginDirectory', 'prnDirectory'] as const) {
+          try {
+            const snap = await getDoc(doc(db, colName, idUpper));
+            if (snap.exists()) {
+              const data = snap.data() as { email?: string };
+              if (data?.email) {
+                cleanEmail = data.email.toLowerCase();
+                break;
+              }
+            }
+          } catch {
+            // ignore lookup errors and continue fallback chain
+          }
+        }
+      }
+
+      if (!cleanEmail.includes('@')) {
+        return {
+          success: false,
+          error: `Username / PRN "${idUpper}" was not found. Please check your ID or sign in with your official email.`
+        };
+      }
+    }
+
     if (!isLiveFirebaseConfigured) {
       try {
         const savedUsers: UserProfile[] = JSON.parse(localStorage.getItem('smartattend_all_users') || '[]');
@@ -250,7 +293,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     try {
       setLoading(true);
-      const cred = await signInWithEmailAndPassword(auth, email.trim(), pass);
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, pass);
       const userDoc = await getDoc(doc(db, 'users', cred.user.uid));
       if (userDoc.exists()) {
         const profile = userDoc.data() as UserProfile;

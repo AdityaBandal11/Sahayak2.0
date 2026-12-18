@@ -99,6 +99,7 @@ export interface UserProfile {
   divisionId?: string; // Division mapping
   divisionName?: string; // e.g. "Division A"
   rollNo?: string; // e.g. "42" or "22CS042"
+  designation?: string; // e.g. "Assistant Professor"
   isHOD?: boolean;
   isClassTeacher?: boolean;
   gfmTeacherId?: string; // Assigned Guardian Faculty Mentor UID
