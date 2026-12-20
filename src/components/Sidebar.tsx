@@ -138,9 +138,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ onClose }) => {
         <div className="h-16 flex items-center px-6 border-b border-warm-300">
           <div className="flex items-center gap-2.5">
             <img
-              src="/sahayak-logo.jpg"
+              src="/sahayak-mark.svg"
               alt="Sahayak"
-              className="h-9 w-9 rounded-md object-contain bg-white p-0.5 border border-warm-200 shadow-subtle shrink-0"
+              className="h-9 w-9 rounded-md object-contain bg-white p-1 border border-warm-200 shadow-subtle shrink-0"
             />
             <div>
               <span className="font-extrabold text-navy-900 tracking-tight text-base flex items-center gap-1.5">

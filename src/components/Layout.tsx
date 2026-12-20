@@ -150,7 +150,7 @@ export const Layout: React.FC = () => {
             </button>
             <div className="flex items-center gap-1.5 sm:gap-2 text-xs text-navy-600 font-mono truncate">
               <img
-                src="/sahayak-logo.jpg"
+                src="/sahayak-mark.svg"
                 alt="Sahayak"
                 className="h-6 w-6 rounded object-contain bg-white p-0.5 border border-warm-200 shrink-0"
               />
